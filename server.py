@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 
@@ -9,9 +10,11 @@ TEKLA_BIN = r"C:\Program Files\Tekla Structures\2026.0\bin"
 sys.path += [TEKLA_BIN, os.path.join(TEKLA_BIN, "Net48Runtime")]
 clr.AddReference("Tekla.Structures")
 clr.AddReference("Tekla.Structures.Model")
+clr.AddReference("Tekla.Structures.Catalogs")
 
-from Tekla.Structures.Model import Model, Part
-
+from Tekla.Structures.Catalogs import LibraryProfileItem, MaterialItem
+from Tekla.Structures.Geometry3d import Point
+from Tekla.Structures.Model import Beam, Model, Part, TransformationPlane
 mcp = MCPServer("tekla")
 
 def connect() -> Model:
@@ -61,6 +64,54 @@ def list_parts(name: str = "", profile: str = "", limit: int = 20) -> dict:
                 "material": obj.Material.MaterialString,
             })
     return {"total": total, "parts": parts}
+
+@mcp.tool()
+def create_beam(
+    start: list[float],
+    end: list[float],
+    profile: str,
+    material: str = "S355JR",
+    confirm: bool = False,
+) -> dict:
+    """Create a steel beam between two points [x, y, z], in millimetres.
+
+    Without confirm=true nothing is created and you get a preview.
+    Show the preview to the user, and confirm only after they agree.
+    """
+    model = connect()
+    if len(start) != 3 or len(end) != 3:
+        raise ToolError("start and end each need three numbers: x, y, z.")
+    length = math.dist(start, end)
+    if length == 0:
+        raise ToolError("start and end are the same point.")
+    if not LibraryProfileItem().Select(profile):
+        raise ToolError(f"No profile {profile} in the catalogue. Names look like ISMB300.")
+    if not MaterialItem().Select(material):
+        raise ToolError(f"No material {material} in the catalogue.")
+
+    plan = {"profile": profile, "material": material,
+            "start": start, "end": end, "length_mm": round(length, 1)}
+    if not confirm:
+        return {"created": False, "preview": plan}
+
+    # Tekla reads points in the current work plane, so switch to global first
+    planes = model.GetWorkPlaneHandler()
+    previous = planes.GetCurrentTransformationPlane()
+    planes.SetCurrentTransformationPlane(TransformationPlane())
+    try:
+        beam = Beam()
+        beam.StartPoint = Point(*start)
+        beam.EndPoint = Point(*end)
+        beam.Profile.ProfileString = profile
+        beam.Material.MaterialString = material
+        beam.Name = "BEAM"
+        beam.Class = "2"
+        if not beam.Insert():
+            raise ToolError("Tekla did not create the beam.")
+        model.CommitChanges()
+    finally:
+        planes.SetCurrentTransformationPlane(previous)
+    return {"created": True, "guid": model.GetGUIDByIdentifier(beam.Identifier), **plan}
 
 if __name__ == "__main__":
     mcp.run()
