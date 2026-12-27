@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/718d7041-eb92-4885-81da-42b7518c0cf5
+
 # Tekla MCP Server
 
 Enables the utilization of an AI agent to read and edit a Tekla Structures model with a plain language prompt, thriugh the Model Context Protocol (MCP)
