@@ -53,3 +53,7 @@ If Tekla is installed elsewhere, change `TEKLA_BIN` in `server.py`.
 ## Credits
 
 The idea, and the names of a number of these tools, come from [YuriyKirillov/TeklaMCPServer](https://github.com/YuriyKirillov/TeklaMCPServer). Several tools were first built in [my fork](https://github.com/ManishNair01/TeklaMCPServer) of it. No code from the original is included here.
+
+## Licence
+
+Copyright (C) 2026 Manish Nair. Released under the [GNU General Public License v3](LICENSE).
