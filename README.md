@@ -4,7 +4,7 @@ https://github.com/user-attachments/assets/718d7041-eb92-4885-81da-42b7518c0cf5
 
 # Tekla MCP Server
 
-Enables the utilization of an AI agent to read and edit a Tekla Structures model with a plain language prompt, thriugh the Model Context Protocol (MCP)
+Enables the utilization of an AI agent to read and edit a Tekla Structures model with a plain language prompt, through the Model Context Protocol (MCP)
 
 ## Tools
 
@@ -16,9 +16,24 @@ Enables the utilization of an AI agent to read and edit a Tekla Structures model
 | `create_beam` | Previews a beam, then creates it once confirmed |
 | `export_csv` | Saves a parts list with weights |
 
+Another 31 tools cover the wider modelling workflow:
+
+| Group | Tools |
+|---|---|
+| Select and view | `select_elements_by_filter`, `select_elements_by_filter_name`, `select_elements_by_guid`, `select_elements_assemblies_or_main_parts`, `zoom_to_selection`, `show_only_selected`, `draw_elements_labels` |
+| Properties | `get_elements_properties`, `get_all_elements_udas`, `set_elements_udas` |
+| Create | `create_steel_members`, `create_plates`, `create_connection`, `put_components`, `remove_components` |
+| Edit | `modify_elements`, `move_elements`, `copy_elements`, `mirror_elements`, `delete_elements`, `cut_elements_with_zero_class_parts`, `convert_cut_parts_to_real_parts` |
+| Number and draw | `run_numbering`, `list_drawings`, `create_drawings`, `print_drawings` |
+| Export and report | `export_to_csv`, `export_to_xlsx`, `export_to_step`, `export_to_ifc`, `generate_reports` |
+
+Many of these change the model, so try them on a practice model first.
+
 ## How it works
 
 AI client → `server.py` (MCP Python SDK) → Tekla Open API (.NET, through pythonnet)
+
+`server.py` holds the first five tools and `tools.py` the other 31. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
 
 ## Setup
 
@@ -33,4 +48,8 @@ If Tekla is installed elsewhere, change `TEKLA_BIN` in `server.py`.
 
 ## Tests
 
-`uv run pytest` runs without Tekla, using a fake in its place.
+`uv run pytest` runs the tests, using fakes in Tekla's place.
+
+## Credits
+
+The idea, and the names of a number of these tools, come from [YuriyKirillov/TeklaMCPServer](https://github.com/YuriyKirillov/TeklaMCPServer). Several tools were first built in [my fork](https://github.com/ManishNair01/TeklaMCPServer) of it. No code from the original is included here.

@@ -2,8 +2,9 @@
 import os
 import sys
 from types import ModuleType
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import clr
 import pytest
 
 
@@ -26,7 +27,6 @@ def fake_module(name, **contents):
 
 
 # These must be in place before server.py is imported
-fake_module("clr", AddReference=MagicMock())
 fake_module("Tekla")
 fake_module("Tekla.Structures")
 fake_module("Tekla.Structures.Catalogs",
@@ -35,7 +35,9 @@ fake_module("Tekla.Structures.Geometry3d", Point=MagicMock())
 fake_module("Tekla.Structures.Model", Beam=MagicMock(), Model=MagicMock(),
             Part=FakePart, TransformationPlane=MagicMock())
 
-import server
+# The real clr stays; it is only stopped from looking for Tekla's DLLs
+with patch.object(clr, "AddReference"):
+    import server
 
 
 @pytest.fixture

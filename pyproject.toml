@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "mcp[cli]>=2.4.1",
+    "openpyxl>=3.1",
     "pythonnet>=3.2.1",
 ]
 
@@ -16,3 +17,6 @@ dependencies = [
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

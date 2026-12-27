@@ -4,7 +4,6 @@ import os
 import sys
 
 import clr
-from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 TEKLA_BIN = r"C:\Program Files\Tekla Structures\2026.0\bin"
@@ -13,10 +12,11 @@ clr.AddReference("Tekla.Structures")
 clr.AddReference("Tekla.Structures.Model")
 clr.AddReference("Tekla.Structures.Catalogs")
 
+from tools import ServerWithTools
 from Tekla.Structures.Catalogs import LibraryProfileItem, MaterialItem
 from Tekla.Structures.Geometry3d import Point
 from Tekla.Structures.Model import Beam, Model, Part, TransformationPlane
-mcp = MCPServer("tekla")
+mcp = ServerWithTools("tekla", TEKLA_BIN)
 
 def connect() -> Model:
     """Return the open model, or tell the AI why there isn't one."""
