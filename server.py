@@ -1,3 +1,4 @@
+import csv
 import math
 import os
 import sys
@@ -24,6 +25,26 @@ def connect() -> Model:
         raise ToolError("Open a model in Tekla Structures first.")
     return model
 
+def find_parts(model: Model, name: str, profile: str):
+    """Yield the parts whose name and profile contain the given text."""
+    for obj in model.GetModelObjectSelector().GetAllObjects():
+        if (isinstance(obj, Part)
+                and name.lower() in obj.Name.lower()
+                and profile.lower() in obj.Profile.ProfileString.lower()):
+            yield obj
+
+
+def describe(model: Model, part: Part) -> dict:
+    """Turn a Tekla part into plain data."""
+    found, weight = part.GetReportProperty("WEIGHT", 0.0)
+    return {
+        "guid": model.GetGUIDByIdentifier(part.Identifier),
+        "name": part.Name,
+        "profile": part.Profile.ProfileString,
+        "material": part.Material.MaterialString,
+        "weight_kg": round(weight, 2) if found else None,
+    }
+
 
 @mcp.tool()
 def ping() -> str:
@@ -46,24 +67,8 @@ def list_parts(name: str = "", profile: str = "", limit: int = 20) -> dict:
     At most `limit` parts are returned; `total` counts every match.
     """
     model = connect()
-    total = 0
-    parts = []
-    for obj in model.GetModelObjectSelector().GetAllObjects():
-        if not isinstance(obj, Part):
-            continue
-        if name.lower() not in obj.Name.lower():
-            continue
-        if profile.lower() not in obj.Profile.ProfileString.lower():
-            continue
-        total += 1
-        if len(parts) < limit:
-            parts.append({
-                "guid": model.GetGUIDByIdentifier(obj.Identifier),
-                "name": obj.Name,
-                "profile": obj.Profile.ProfileString,
-                "material": obj.Material.MaterialString,
-            })
-    return {"total": total, "parts": parts}
+    parts = list(find_parts(model, name, profile))
+    return {"total": len(parts), "parts": [describe(model, p) for p in parts[:limit]]}
 
 @mcp.tool()
 def create_beam(
@@ -112,6 +117,32 @@ def create_beam(
     finally:
         planes.SetCurrentTransformationPlane(previous)
     return {"created": True, "guid": model.GetGUIDByIdentifier(beam.Identifier), **plan}
+
+@mcp.tool()
+def export_csv(filename: str = "parts.csv", name: str = "", profile: str = "") -> dict:
+    """Save a parts list with weights to a CSV file in the model's Exports folder.
+
+    Give name or profile to include only parts containing that text.
+    """
+    model = connect()
+    rows = [describe(model, p) for p in find_parts(model, name, profile)]
+    if not rows:
+        raise ToolError("No parts match, so no file was written.")
+
+    folder = os.path.join(model.GetInfo().ModelPath, "Exports")
+    os.makedirs(folder, exist_ok=True)
+    # basename drops any folders in the name, so files can't land elsewhere
+    path = os.path.join(folder, os.path.basename(filename))
+    try:
+        with open(path, "x", newline="", encoding="utf-8") as file:
+            writer = csv.DictWriter(file, fieldnames=rows[0])
+            writer.writeheader()
+            writer.writerows(rows)
+    except FileExistsError:
+        raise ToolError(f"{path} already exists. Choose another filename.")
+
+    total_weight = sum(row["weight_kg"] or 0 for row in rows)
+    return {"path": path, "parts": len(rows), "total_weight_kg": round(total_weight, 2)}
 
 if __name__ == "__main__":
     mcp.run()
