@@ -969,6 +969,9 @@ class ServerWithTools(MCPServer):
     # Set when serving over HTTP, where the caller is not sitting at this PC
     remote = False
 
+    # Run before every tool, to repair the link to Tekla if it has gone stale
+    before_call = None
+
     def __init__(self, name: str, tekla_bin: str):
         super().__init__(name)
         self.tekla_bin = tekla_bin
@@ -979,6 +982,8 @@ class ServerWithTools(MCPServer):
     async def call_tool(self, name, arguments, context=None):
         if self.remote:
             check_remote_arguments(arguments or {})
+        if self.before_call:
+            self.before_call()
         if name not in HANDLERS:
             return await super().call_tool(name, arguments, context)
         global tekla

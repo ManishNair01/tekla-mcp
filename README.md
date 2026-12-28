@@ -35,7 +35,7 @@ Many of these change the model, so try them on a practice model first.
 
 AI client → `server.py` (MCP Python SDK) → Tekla Open API (.NET, through pythonnet)
 
-`server.py` holds the first five tools and `tools.py` the other 31. `remote.py` is the HTTP mode and `oauth.py` its sign-in. `manifest.json` describes the Claude Desktop extension. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
+`server.py` holds the first five tools and `tools.py` the other 31. `remote.py` is the HTTP mode and `oauth.py` its sign-in. `connection.py` reconnects after Tekla is restarted. `manifest.json` describes the Claude Desktop extension. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
 
 ## Setup
 

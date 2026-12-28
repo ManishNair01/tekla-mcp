@@ -16,12 +16,14 @@ clr.AddReference("Tekla.Structures")
 clr.AddReference("Tekla.Structures.Model")
 clr.AddReference("Tekla.Structures.Catalogs")
 
+import connection
 import remote
 from tools import ServerWithTools
 from Tekla.Structures.Catalogs import LibraryProfileItem, MaterialItem
 from Tekla.Structures.Geometry3d import Point
 from Tekla.Structures.Model import Beam, Model, Part, TransformationPlane
 mcp = ServerWithTools("tekla", TEKLA_BIN)
+mcp.before_call = connection.check
 
 def connect() -> Model:
     """Return the open model, or tell the AI why there isn't one."""

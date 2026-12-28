@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "tekla-mcp",
   "display_name": "Tekla Structures",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read and edit the model open in Tekla Structures 2026 by asking in plain language.",
   "long_description": "Needs Windows with Tekla Structures 2026 installed and a model open. Many tools change the model, so try them on a practice model first.",
   "author": {
