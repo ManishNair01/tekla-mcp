@@ -18,7 +18,7 @@ Enables the utilization of an AI agent to read and edit a Tekla Structures model
 | `create_beam` | Previews a beam, then creates it once confirmed |
 | `export_csv` | Saves a parts list with weights |
 
-Another 31 tools cover the wider modelling workflow:
+Another 32 tools cover the wider modelling workflow:
 
 | Group | Tools |
 |---|---|
@@ -26,7 +26,7 @@ Another 31 tools cover the wider modelling workflow:
 | Properties | `get_elements_properties`, `get_all_elements_udas`, `set_elements_udas` |
 | Create | `create_steel_members`, `create_plates`, `create_connection`, `put_components`, `remove_components` |
 | Edit | `modify_elements`, `move_elements`, `copy_elements`, `mirror_elements`, `delete_elements`, `cut_elements_with_zero_class_parts`, `convert_cut_parts_to_real_parts` |
-| Number and draw | `run_numbering`, `list_drawings`, `create_drawings`, `print_drawings` |
+| Number and draw | `run_numbering`, `list_drawings`, `create_drawings`, `add_report_to_drawing`, `print_drawings` |
 | Export and report | `export_to_csv`, `export_to_xlsx`, `export_to_step`, `export_to_ifc`, `generate_reports` |
 
 Many of these change the model, so try them on a practice model first.
@@ -35,7 +35,7 @@ Many of these change the model, so try them on a practice model first.
 
 AI client → `server.py` (MCP Python SDK) → Tekla Open API (.NET, through pythonnet)
 
-`server.py` holds the first five tools and `tools.py` the other 31. `remote.py` is the HTTP mode and `oauth.py` its sign-in. `connection.py` reconnects after Tekla is restarted. `manifest.json` describes the Claude Desktop extension. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
+`server.py` holds the first five tools and `tools.py` the other 32. `remote.py` is the HTTP mode and `oauth.py` its sign-in. `connection.py` reconnects after Tekla is restarted. `manifest.json` describes the Claude Desktop extension. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `printing.py`, `exporters.py` and `reports.py` for documents.
 
 ## Setup
 
