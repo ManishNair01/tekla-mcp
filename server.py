@@ -153,9 +153,11 @@ def main():
     parser.add_argument("--port", type=int, default=8000, help="port for --http")
     parser.add_argument("--public-host", action="append", default=[],
                         help="host name of your tunnel or proxy (may be repeated)")
+    parser.add_argument("--allow-redirect", action="append", default=[],
+                        help="another site apps may return to after sign-in (may be repeated)")
     args = parser.parse_args()
     if args.http:
-        remote.serve(mcp, args.port, args.public_host)
+        remote.serve(mcp, args.port, args.public_host, args.allow_redirect)
     else:
         mcp.run()
 

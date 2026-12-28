@@ -35,7 +35,7 @@ Many of these change the model, so try them on a practice model first.
 
 AI client → `server.py` (MCP Python SDK) → Tekla Open API (.NET, through pythonnet)
 
-`server.py` holds the first five tools and `tools.py` the other 31. `remote.py` is the HTTP mode. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
+`server.py` holds the first five tools and `tools.py` the other 31. `remote.py` is the HTTP mode and `oauth.py` its sign-in. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
 
 ## Setup
 
@@ -48,9 +48,35 @@ claude mcp add tekla-mcp --scope user -- uv run --directory <full path to this f
 
 If Tekla is installed elsewhere, change `TEKLA_BIN` in `server.py`.
 
+## Apps on the same PC
+
+These start `server.py` themselves, so they need no key, tunnel or web server. Claude Code is covered under [Setup](#setup).
+
+**Claude Desktop.** Open **Settings** → **Developer** → **Edit Config**, add this, then quit and reopen the app:
+
+```json
+{"mcpServers": {"tekla": {"command": "uv", "args": ["run", "--directory", "C:\\path\\to\\tekla-mcp", "server.py"]}}}
+```
+
+**OpenAI Codex.** Add this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.tekla]
+command = "uv"
+args = ["run", "--directory", 'C:\path\to\tekla-mcp', "server.py"]
+```
+
+**Google Antigravity** (app, IDE or CLI):
+
+```
+agy mcp add tekla -- uv run --directory C:\path\to\tekla-mcp server.py
+```
+
+Only the Claude Code setup has been tried. The others follow each vendor's documentation.
+
 ## Remote use
 
-Some AI apps, such as Microsoft Copilot Studio, cannot start a program on your PC. For those, the server can run over HTTP (Streamable HTTP) with an access key.
+Web apps such as claude.ai, ChatGPT and the Gemini app cannot start a program on your PC. For those, the server runs over HTTP (Streamable HTTP), protected by an access key.
 
 **Anyone who has the key can change and delete parts in your open model.** Keep it private, and stop the server when you are done.
 
@@ -69,11 +95,36 @@ Some AI apps, such as Microsoft Copilot Studio, cannot start a program on your P
    uv run server.py --http --public-host <host name>
    ```
 
-The address to give your AI app is `https://<host name>/mcp`. It sends the key as an `X-API-Key` header, or as `Authorization: Bearer <key>`.
+The address to give your AI app is `https://<host name>/mcp`.
 
 The server itself listens on your PC only; the tunnel or proxy supplies HTTPS. Tekla still has to be running with a model open, and exports and drawings are saved on that PC. Over HTTP, `create_steel_members` does not take `members_file`.
 
-This is one shared key, not a sign-in for each person. Apps that only offer OAuth sign-in for custom servers cannot use it.
+### Signing in
+
+An app can get in two ways:
+
+- **Sign in (OAuth).** The app opens a page on your server, you type the key there, and the app receives its own tokens. It never sees the key. Tokens renew for up to 30 days at a time; changing the key ends all of them.
+- **Send the key.** An app that lets you set a request header can send `X-API-Key`, or `Authorization: Bearer <key>`.
+
+Sign-ins are only returned to claude.ai, claude.com, chatgpt.com, antigravity.google and your own PC. If another app is refused, the server window names its site; add it with `--allow-redirect <site>` only if you recognise it.
+
+A quick tunnel gets a new address each time it starts, so you would have to add the connector again. Use a tunnel with a fixed address for regular use.
+
+### Claude (web, desktop and mobile)
+
+Add a custom connector with the address above and sign in when asked. Custom connectors are [available on every plan](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp); Free allows one.
+
+### ChatGPT
+
+In ChatGPT on the web, add a custom MCP server with the address above and choose **OAuth**. OpenAI's [help article](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) offers this to Business, Enterprise and Edu workspaces, so your plan may not have it.
+
+### Gemini app
+
+At gemini.google.com, open **Settings** → **Connected Apps**, add a custom app and enter the address. [Google requires](https://support.google.com/gemini/answer/17209137) you to be 18 or over, in the US, on a personal account, with History on. Google does not publish the site it returns to after sign-in, so expect to need `--allow-redirect`.
+
+Elsewhere, use Antigravity on the same PC.
+
+None of these three has been tried with this server yet. Plans and menus are as of December 2026.
 
 ### Microsoft Copilot Studio
 
