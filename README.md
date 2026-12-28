@@ -52,7 +52,7 @@ If Tekla is installed elsewhere, change `TEKLA_BIN` in `server.py`.
 
 These start `server.py` themselves, so they need no key, tunnel or web server. Claude Code is covered under [Setup](#setup).
 
-**Claude Desktop, as an extension.** No config file to edit. [Download `tekla-mcp.mcpb`](https://github.com/ManishNair01/tekla-mcp/releases/download/v0.1.0/tekla-mcp.mcpb) (an early release, see [its notes](https://github.com/ManishNair01/tekla-mcp/releases/tag/v0.1.0)), then double-click it, or in Claude Desktop open **Settings** → **Extensions** → **Advanced settings** → **Install Extension…** and pick the file. Newer versions reach Extensions through **Settings** → **Desktop app** → **Manage**. The only setting is the Tekla `bin` folder, which is filled in for a standard install. Claude Desktop sets up Python and the packages itself.
+**Claude Desktop, as an extension.** No config file to edit. [Download `tekla-mcp.mcpb`](https://github.com/ManishNair01/tekla-mcp/releases/download/v0.1.1/tekla-mcp.mcpb) (an early release, see [its notes](https://github.com/ManishNair01/tekla-mcp/releases/tag/v0.1.1)), then double-click it, or in Claude Desktop open **Settings** → **Extensions** → **Advanced settings** → **Install Extension…** and pick the file. Newer versions reach Extensions through **Settings** → **Desktop app** → **Manage**. The only setting is the Tekla `bin` folder, which is filled in for a standard install. Claude Desktop sets up Python and the packages itself.
 
 To build the file from this folder (needs [Node.js](https://nodejs.org/)):
 
