@@ -84,6 +84,7 @@ def create_beam(
     profile: str,
     material: str = "S355JR",
     confirm: bool = False,
+    check_only: bool = False,
 ) -> dict:
     """Create a steel beam between two points [x, y, z], in millimetres.
 
@@ -103,7 +104,7 @@ def create_beam(
 
     plan = {"profile": profile, "material": material,
             "start": start, "end": end, "length_mm": round(length, 1)}
-    if not confirm:
+    if check_only or not confirm:
         return {"created": False, "preview": plan}
 
     # Tekla reads points in the current work plane, so switch to global first

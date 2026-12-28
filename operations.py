@@ -952,7 +952,8 @@ class Operations:
         specs = self._member_specs(members)
         grid_values = self._grid_values(grid) if grid else None
         if check_only:
-            return {"members": len(specs), "batch": None, "grid": bool(grid_values)}
+            return {"members": len(specs), "batch": None, "grid": bool(grid_values),
+                    "planned": specs}
 
         batch = batch or time.strftime("%Y%m%d-%H%M%S")
         made = []
@@ -1129,7 +1130,7 @@ class Operations:
             raise ValueError("The plate list is empty.")
         specs = self._plate_specs(plates)
         if check_only:
-            return {"plates": len(specs), "batch": None}
+            return {"plates": len(specs), "batch": None, "planned": specs}
 
         batch = batch or time.strftime("P%Y%m%d-%H%M%S")
         made = []

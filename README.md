@@ -18,13 +18,13 @@ Enables the utilization of an AI agent to read and edit a Tekla Structures model
 | `create_beam` | Previews a beam, then creates it once confirmed |
 | `export_csv` | Saves a parts list with weights |
 
-Another 32 tools cover the wider modelling workflow:
+Another 34 tools cover the wider modelling workflow:
 
 | Group | Tools |
 |---|---|
 | Select and view | `select_elements_by_filter`, `select_elements_by_filter_name`, `select_elements_by_guid`, `select_elements_assemblies_or_main_parts`, `zoom_to_selection`, `show_only_selected`, `draw_elements_labels` |
 | Properties | `get_elements_properties`, `get_all_elements_udas`, `set_elements_udas` |
-| Create | `create_steel_members`, `create_plates`, `create_connection`, `put_components`, `remove_components` |
+| Create | `read_drawing_geometry`, `import_drawing_to_grid`, `create_steel_members`, `create_plates`, `create_connection`, `put_components`, `remove_components` |
 | Edit | `modify_elements`, `move_elements`, `copy_elements`, `mirror_elements`, `delete_elements`, `cut_elements_with_zero_class_parts`, `convert_cut_parts_to_real_parts` |
 | Number and draw | `run_numbering`, `list_drawings`, `create_drawings`, `add_report_to_drawing`, `print_drawings` |
 | Export and report | `export_to_csv`, `export_to_xlsx`, `export_to_step`, `export_to_ifc`, `generate_reports` |
@@ -35,7 +35,7 @@ Many of these change the model, so try them on a practice model first.
 
 AI client → `server.py` (MCP Python SDK) → Tekla Open API (.NET, through pythonnet)
 
-`server.py` holds the first five tools and `tools.py` the other 32. `remote.py` is the HTTP mode and `oauth.py` its sign-in. `connection.py` reconnects after Tekla is restarted. `manifest.json` describes the Claude Desktop extension. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `printing.py`, `exporters.py` and `reports.py` for documents.
+`server.py` holds the first five tools and `tools.py` the other 34. `remote.py` is the HTTP mode and `oauth.py` its sign-in. `connection.py` reconnects after Tekla is restarted. `manifest.json` describes the Claude Desktop extension. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `printing.py`, `exporters.py` and `reports.py` for documents. `cad_reader.py` reads DWG and DXF files with [ACadSharp](https://github.com/DomCR/ACadSharp) (MIT licence, in `vendor/`), and `drawing_import.py` turns their plan views into grids and members.
 
 ## Setup
 
@@ -105,7 +105,7 @@ Web apps such as claude.ai, ChatGPT and the Gemini app cannot start a program on
 
 The address to give your AI app is `https://<host name>/mcp`.
 
-The server itself listens on your PC only; the tunnel or proxy supplies HTTPS. Tekla still has to be running with a model open, and exports and drawings are saved on that PC. Over HTTP, `create_steel_members` does not take `members_file`.
+The server itself listens on your PC only; the tunnel or proxy supplies HTTPS. Tekla still has to be running with a model open, and exports and drawings are saved on that PC. Over HTTP, `create_steel_members` does not take `members_file`, and the drawing tools cannot be given a file path.
 
 ### Signing in
 

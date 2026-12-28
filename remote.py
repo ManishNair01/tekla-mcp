@@ -27,6 +27,9 @@ def check_remote_arguments(arguments: dict) -> None:
     """Refuse arguments that would let a remote caller choose a file to open."""
     if arguments.get("members_file"):
         raise ToolError("members_file is not available over HTTP. Pass members instead.")
+    for key in ("path", "marks_file", "output_file"):
+        if arguments.get(key):
+            raise ToolError(f"{key} is not available over HTTP: it names a file on this PC.")
     for key in SETTING_NAMES:
         value = arguments.get(key)
         # "attributes" is also a dictionary of values in set_elements_udas

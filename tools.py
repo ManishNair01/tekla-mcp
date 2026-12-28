@@ -10,6 +10,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, Tool
 
+import drawing_import
 import drawings
 import exporters
 import reports
@@ -123,6 +124,85 @@ TOOLS = [
          "objects, as JSON.",
          {"include_custom_properties": {"type": "boolean", "default": False,
                                         "description": "Add user-defined attributes"}}),
+    Tool(
+        name="read_drawing_geometry",
+        description="Read a DWG or DXF drawing (changes nothing). Returns JSON: entity counts "
+                   "per layer, the plan views found, and lines, polylines, circles, arcs, block "
+                   "inserts, texts and dimensions in millimetres. Narrow the list with layers, "
+                   "types and window; page through it with limit and offset. Call it "
+                       "before import_drawing_to_grid: suggested_layer_map says which "
+                       "layers hold members, flanges and marks.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Full path of the .dwg or .dxf file"},
+                "layers": {"type": "array", "items": {"type": "string"}},
+                "types": {"type": "array", "items": {"type": "string", "enum": [
+                    "line", "polyline", "circle", "arc", "insert", "text", "dimension",
+                    "point"]}},
+                "window": {"type": "array", "items": {"type": "number"},
+                           "description": "[x1, y1, x2, y2] in drawing millimetres"},
+                "origin": {"type": "array", "items": {"type": "number"},
+                           "description": "[x, y] in the drawing to report as 0, 0"},
+                "units": {"type": "string", "enum": ["mm", "cm", "m", "inch", "foot"],
+                          "description": "One drawing unit, if the file does not say"},
+                "limit": {"type": "integer", "default": 200},
+                "offset": {"type": "integer", "default": 0},
+                "output_file": {"type": "string",
+                                "description": "Also write every matching entity to this .json"}
+            },
+            "required": ["path"]
+        }
+    ),
+    Tool(
+        name="import_drawing_to_grid",
+        description="Turn the plan views of a DWG or DXF into grid lines and a member list. "
+                   "Plan views are found by titles such as 'PLAN AT: +8000 LEVEL' and placed by "
+                   "their grid bubbles. Take layer_map from read_drawing_geometry's "
+                       "suggested_layer_map. By default it only checks and reports: the model is not "
+                   "changed, and the planned parts are written to the model's DrawingImport "
+                   "folder. It reports marks with no profile rather than guessing one. Set "
+                   "check_only false ONLY after the user has seen the preview and confirmed; "
+                   "then nothing is created unless every member is right.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Full path of the .dwg or .dxf file"},
+                "layer_map": {
+                    "type": "object",
+                    "description": "Layer name to role: 'members' (two web lines per member), "
+                                   "'centerlines' (one line each), 'flanges', 'marks' (member "
+                                   "mark texts), 'ignore'; or to {profile, material, class} for "
+                                   "a layer whose every line is that member"
+                },
+                "marks": {"type": "object",
+                          "description": "Mark to {profile, material, class, rotation}, e.g. "
+                                         "{'BS1': {'profile': 'ISMB200', 'material': 'E250'}}"},
+                "marks_file": {"type": "string",
+                               "description": "The same as marks, from a JSON file, such as the "
+                                              "marks.json a check writes"},
+                "material": {"type": "string", "description": "For marks without their own"},
+                "levels": {"type": "array", "items": {"type": "number"},
+                           "description": "Only these levels, in mm"},
+                "base_level": {"type": "number",
+                               "description": "Where the lowest columns start, in mm"},
+                "skip_views": {"type": "array", "items": {"type": "integer"},
+                               "description": "Ids of views to leave out, as reported"},
+                "views": {"type": "array", "items": {"type": "object"},
+                          "description": "Instead of finding them by title: {level, window}"},
+                "origin": {"type": "array", "items": {"type": "number"},
+                           "description": "Model [x, y, z] of the first grid intersection"},
+                "units": {"type": "string", "enum": ["mm", "cm", "m", "inch", "foot"]},
+                "snap": {"type": "number", "default": 400,
+                         "description": "How far a member end may run on to its support, mm"},
+                "replace_grid": {"type": "boolean", "default": False,
+                                 "description": "Delete the model's other grids"},
+                "check_only": {"type": "boolean", "default": True,
+                               "description": "false creates the grid and members"}
+            },
+            "required": ["path", "layer_map"]
+        }
+    ),
     Tool(
         name="create_steel_members",
         description="CHANGES THE MODEL. Create beams and columns, and optionally a grid, from "
@@ -598,6 +678,22 @@ async def get_elements_properties(args: Dict[str, Any]) -> str:
     return json.dumps(rows, indent=1, default=str)
 
 
+async def read_drawing_geometry(args: Dict[str, Any]) -> str:
+    """The contents of a DWG or DXF, as JSON."""
+    return drawing_import.read_geometry(args)
+
+
+async def import_drawing_to_grid(args: Dict[str, Any]) -> str:
+    """Plan grid lines and members from a drawing; create them if asked."""
+    return drawing_import.import_to_grid(tekla, args)
+
+
+def _planned(specs, line) -> str:
+    """The first of the parts a check would create."""
+    shown = "".join(f"\n  {line(spec)}" for spec in specs[:50])
+    return shown + (f"\n  ...and {len(specs) - 50} more" if len(specs) > 50 else "")
+
+
 async def create_steel_members(args: Dict[str, Any]) -> str:
     """Create, check or remove members from a list."""
     if args.get("remove_batch"):
@@ -617,7 +713,10 @@ async def create_steel_members(args: Dict[str, Any]) -> str:
         replace_grid=args.get("replace_grid", False))
     grid = " and a grid" if result["grid"] else ""
     if result["batch"] is None:
-        return f"Checked {result['members']} member(s){grid}: all can be created."
+        return (f"Checked {result['members']} member(s){grid}: all can be created."
+                + _planned(result.get("planned", []), lambda s: (
+                    f"{s.get('name') or 'STEEL'}: {s['profile']} {s['material']} "
+                    f"{list(s['start'])} -> {list(s['end'])}")))
     return (f"Created {result['members']} member(s){grid}. Batch: {result['batch']} "
             "(pass it as remove_batch to delete the members).")
 
@@ -632,7 +731,10 @@ async def create_plates(args: Dict[str, Any]) -> str:
     plates = [{**default, **plate} for plate in args.get("plates", [])]
     result = tekla.create_plates(plates, check_only=args.get("check_only", False))
     if result["batch"] is None:
-        return f"Checked {result['plates']} plate(s): all can be created."
+        return (f"Checked {result['plates']} plate(s): all can be created."
+                + _planned(result.get("planned", []), lambda s: (
+                    f"{s.get('name') or 'PLATE'}: {s.get('profile')} {s.get('material')} "
+                    f"{s.get('points')}")))
     return (f"Created {result['plates']} plate(s). Batch: {result['batch']} "
             "(pass it as remove_batch to delete them).")
 
