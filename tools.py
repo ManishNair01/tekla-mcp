@@ -13,6 +13,7 @@ from mcp.types import CallToolResult, TextContent, Tool
 import drawings
 import exporters
 import reports
+from remote import check_remote_arguments
 from tekla_model import TeklaModel
 
 NOTHING_SELECTED = "No elements selected. Please select elements first."
@@ -965,6 +966,9 @@ async def handle_tool_call(name: str, arguments: Dict[str, Any]) -> str:
 class ServerWithTools(MCPServer):
     """MCPServer that also offers the tools in this file."""
 
+    # Set when serving over HTTP, where the caller is not sitting at this PC
+    remote = False
+
     def __init__(self, name: str, tekla_bin: str):
         super().__init__(name)
         self.tekla_bin = tekla_bin
@@ -973,6 +977,8 @@ class ServerWithTools(MCPServer):
         return await super().list_tools() + TOOLS
 
     async def call_tool(self, name, arguments, context=None):
+        if self.remote:
+            check_remote_arguments(arguments or {})
         if name not in HANDLERS:
             return await super().call_tool(name, arguments, context)
         global tekla

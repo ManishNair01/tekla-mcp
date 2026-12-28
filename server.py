@@ -1,3 +1,4 @@
+import argparse
 import csv
 import math
 import os
@@ -12,6 +13,7 @@ clr.AddReference("Tekla.Structures")
 clr.AddReference("Tekla.Structures.Model")
 clr.AddReference("Tekla.Structures.Catalogs")
 
+import remote
 from tools import ServerWithTools
 from Tekla.Structures.Catalogs import LibraryProfileItem, MaterialItem
 from Tekla.Structures.Geometry3d import Point
@@ -144,5 +146,19 @@ def export_csv(filename: str = "parts.csv", name: str = "", profile: str = "") -
     total_weight = sum(row["weight_kg"] or 0 for row in rows)
     return {"path": path, "parts": len(rows), "total_weight_kg": round(total_weight, 2)}
 
+def main():
+    parser = argparse.ArgumentParser(description="Tekla Structures MCP server")
+    parser.add_argument("--http", action="store_true",
+                        help="serve over HTTP with an access key, instead of stdio")
+    parser.add_argument("--port", type=int, default=8000, help="port for --http")
+    parser.add_argument("--public-host", action="append", default=[],
+                        help="host name of your tunnel or proxy (may be repeated)")
+    args = parser.parse_args()
+    if args.http:
+        remote.serve(mcp, args.port, args.public_host)
+    else:
+        mcp.run()
+
+
 if __name__ == "__main__":
-    mcp.run()
+    main()

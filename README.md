@@ -35,7 +35,7 @@ Many of these change the model, so try them on a practice model first.
 
 AI client → `server.py` (MCP Python SDK) → Tekla Open API (.NET, through pythonnet)
 
-`server.py` holds the first five tools and `tools.py` the other 31. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
+`server.py` holds the first five tools and `tools.py` the other 31. `remote.py` is the HTTP mode. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
 
 ## Setup
 
@@ -47,6 +47,37 @@ claude mcp add tekla-mcp --scope user -- uv run --directory <full path to this f
 ```
 
 If Tekla is installed elsewhere, change `TEKLA_BIN` in `server.py`.
+
+## Remote use
+
+Some AI apps, such as Microsoft Copilot Studio, cannot start a program on your PC. For those, the server can run over HTTP (Streamable HTTP) with an access key.
+
+**Anyone who has the key can change and delete parts in your open model.** Keep it private, and stop the server when you are done.
+
+1. Make a key, once:
+
+   ```
+   uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+
+2. Start an HTTPS tunnel or reverse proxy that forwards to port 8000, and note its host name. For a quick test with Cloudflare Tunnel: `cloudflared tunnel --url http://localhost:8000`
+
+3. In PowerShell, start the server with your key and that host name:
+
+   ```
+   $env:TEKLA_MCP_KEY = "<your key>"
+   uv run server.py --http --public-host <host name>
+   ```
+
+The address to give your AI app is `https://<host name>/mcp`. It sends the key as an `X-API-Key` header, or as `Authorization: Bearer <key>`.
+
+The server itself listens on your PC only; the tunnel or proxy supplies HTTPS. Tekla still has to be running with a model open, and exports and drawings are saved on that PC. Over HTTP, `create_steel_members` does not take `members_file`.
+
+This is one shared key, not a sign-in for each person. Apps that only offer OAuth sign-in for custom servers cannot use it.
+
+### Microsoft Copilot Studio
+
+In your agent, open **Tools**, then **Add a tool** → **New tool** → **Model Context Protocol**. Enter the address above, choose **API key** authentication of type **Header**, with the header name `X-API-Key`, then create a connection with your key. These steps follow [Microsoft's guide](https://learn.microsoft.com/en-us/microsoft-copilot-studio/mcp-add-existing-server-to-agent); they have not been tried with this server.
 
 ## Tests
 
