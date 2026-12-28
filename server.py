@@ -7,7 +7,10 @@ import sys
 import clr
 from mcp.server.mcpserver.exceptions import ToolError
 
-TEKLA_BIN = r"C:\Program Files\Tekla Structures\2026.0\bin"
+# The Claude Desktop extension sets TEKLA_BIN for installs elsewhere
+TEKLA_BIN = os.environ.get("TEKLA_BIN") or r"C:\Program Files\Tekla Structures\2026.0\bin"
+if not os.path.isdir(TEKLA_BIN):
+    sys.exit(f"Tekla Structures was not found in {TEKLA_BIN}. Set TEKLA_BIN to its bin folder.")
 sys.path += [TEKLA_BIN, os.path.join(TEKLA_BIN, "Net48Runtime")]
 clr.AddReference("Tekla.Structures")
 clr.AddReference("Tekla.Structures.Model")

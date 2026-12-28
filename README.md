@@ -35,7 +35,7 @@ Many of these change the model, so try them on a practice model first.
 
 AI client → `server.py` (MCP Python SDK) → Tekla Open API (.NET, through pythonnet)
 
-`server.py` holds the first five tools and `tools.py` the other 31. `remote.py` is the HTTP mode and `oauth.py` its sign-in. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
+`server.py` holds the first five tools and `tools.py` the other 31. `remote.py` is the HTTP mode and `oauth.py` its sign-in. `manifest.json` describes the Claude Desktop extension. `tekla_model.py` and `operations.py` do their Tekla work, with `drawings.py`, `exporters.py` and `reports.py` for documents.
 
 ## Setup
 
@@ -52,7 +52,15 @@ If Tekla is installed elsewhere, change `TEKLA_BIN` in `server.py`.
 
 These start `server.py` themselves, so they need no key, tunnel or web server. Claude Code is covered under [Setup](#setup).
 
-**Claude Desktop.** Open **Settings** → **Developer** → **Edit Config**, add this, then quit and reopen the app:
+**Claude Desktop, as an extension.** No config file to edit. Get `tekla-mcp.mcpb`, then double-click it, or in Claude Desktop open **Settings** → **Extensions** → **Advanced settings** → **Install Extension…** and pick the file. Newer versions reach Extensions through **Settings** → **Desktop app** → **Manage**. The only setting is the Tekla `bin` folder, which is filled in for a standard install. Claude Desktop sets up Python and the packages itself.
+
+To build the file from this folder (needs [Node.js](https://nodejs.org/)):
+
+```
+npx @anthropic-ai/mcpb pack . dist/tekla-mcp.mcpb
+```
+
+**Claude Desktop, by hand.** Instead of the extension, open **Settings** → **Developer** → **Edit Config**, add this, then quit and reopen the app:
 
 ```json
 {"mcpServers": {"tekla": {"command": "uv", "args": ["run", "--directory", "C:\\path\\to\\tekla-mcp", "server.py"]}}}
@@ -72,7 +80,7 @@ args = ["run", "--directory", 'C:\path\to\tekla-mcp', "server.py"]
 agy mcp add tekla -- uv run --directory C:\path\to\tekla-mcp server.py
 ```
 
-Only the Claude Code setup has been tried. The others follow each vendor's documentation.
+Only the Claude Code setup has been tried inside its app. The extension has been built and run outside Claude Desktop, but not installed in it. The others follow each vendor's documentation.
 
 ## Remote use
 

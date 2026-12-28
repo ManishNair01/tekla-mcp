@@ -1,0 +1,9 @@
+# Left out of the Claude Desktop extension
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+tests/
+test_server.py
+.mcpbignore
