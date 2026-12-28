@@ -124,7 +124,7 @@ At gemini.google.com, open **Settings** → **Connected Apps**, add a custom app
 
 Elsewhere, use Antigravity on the same PC.
 
-None of these three has been tried with this server yet. Plans and menus are as of December 2026.
+The claude.ai connector has been tried, with read-only calls; ChatGPT and the Gemini app have not. Plans and menus are as of December 2026.
 
 ### Microsoft Copilot Studio
 
