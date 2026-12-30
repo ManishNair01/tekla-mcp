@@ -64,6 +64,8 @@ def test_needs_a_long_key_to_start(key):
     {"attributes_file": r"\\other-pc\share\setting"},
     {"attributes": "../setting"},
     {"filter_name": r"folder\filter"},
+    {"nc_settings": r"folder\custom"},
+    {"path": r"C:\models\arch.ifc"},
 ])
 def test_refuses_to_open_files_a_remote_caller_picks(arguments):
     with pytest.raises(ToolError):

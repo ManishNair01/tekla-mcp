@@ -1,11 +1,13 @@
 """Unit tests for listing, creating and printing drawings (mock-based)."""
 
 import asyncio
+import math
 import os
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
+import pypdfium2
 import pytest
 
 import drawings
@@ -14,7 +16,13 @@ import printing
 import reports
 
 
-def make_drawing(type_name, mark, label, name="STANDARD", status="DrawingIsUpToDate"):
+# Papers Tekla chooses from besides the A sizes, in millimetres
+OTHER_PAPERS = [(216, 279), (254, 356), (279, 432), (432, 559), (457, 610), (610, 914),
+                (914, 1219), (297, 1051), (891, 2102)]
+
+
+def make_drawing(type_name, mark, label, name="STANDARD", status="DrawingIsUpToDate",
+                 sheet=(557, 383)):
     drawing = Mock()
     drawing.GetType.return_value = SimpleNamespace(__name__=type_name)
     drawing.GetType.return_value.Name = type_name
@@ -23,6 +31,7 @@ def make_drawing(type_name, mark, label, name="STANDARD", status="DrawingIsUpToD
     drawing.Title1 = " "
     drawing.UpToDateStatus = status
     drawing.GetPlotFileName.return_value = label
+    drawing.GetSheet.return_value.Width, drawing.GetSheet.return_value.Height = sheet
     return drawing
 
 
@@ -48,16 +57,61 @@ def make_utils(tmp_path, existing=(), positions=(), up_to_date=True):
     return utils
 
 
-def pdf(width=594, height=420):
-    """The start of a PDF whose page is that many millimetres."""
-    return (f"%PDF-1.4\n/MediaBox[0 0 {width * 72 / 25.4:.3f} "
-            f"{height * 72 / 25.4:.3f}]").encode()
+def pdf(width=594, height=420, scale=1.0, corner=5.0, line="0 0 m 99 0 l S"):
+    """A PDF with a page of that many millimetres, drawn on the way Tekla does."""
+    mm = printing.MM
+    content = f"{scale} 0 0 {-scale} {corner * mm} {corner * mm} cm {line}"
+    return ("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+            "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+            "3 0 obj<</Type/Page/Parent 2 0 R/Contents 4 0 R"
+            f"/MediaBox[0 0 {width * mm:.3f} {height * mm:.3f}]>>endobj\n"
+            f"4 0 obj<</Length {len(content)}>>stream\n{content}\nendstream endobj\n"
+            "trailer<</Root 1 0 R>>").encode()
 
 
 def writes_pdf(drawing, attributes, path):
     with open(path, "wb") as handle:
         handle.write(pdf())
     return True
+
+
+def like_tekla(utils):
+    """
+    A print call that does what Tekla 2026's was measured to do.
+
+    For Auto paper it takes the smallest that leaves 5 mm around the sheet, of any
+    kind. It scales the sheet to fill the paper unless it is given a scale, and
+    puts it in the lower left corner.
+    """
+    utils.TSD.DPMPrinterAttributes.side_effect = SimpleNamespace
+    named = {getattr(utils.TSD.DotPrintPaperSize, name): size
+             for name, size in printing.PAPER_SIZES.items()}
+    papers = OTHER_PAPERS + list(named.values())
+
+    def print_drawing(drawing, attributes, path):
+        width, height = drawing.GetSheet().Width, drawing.GetSheet().Height
+        roomy = [paper for paper in papers if paper[0] >= min(width, height) + 10
+                 and paper[1] >= max(width, height) + 10]
+        paper = named.get(attributes.PaperSize) or min(
+            roomy, key=math.prod, default=max(papers, key=math.prod))
+        page = sorted(paper, reverse=width >= height)
+        scale = min((page[0] - 20) / (width - 10), (page[1] - 20) / (height - 10))
+        if getattr(attributes, "ScalingMethod", None) is utils.TSD.DotPrintScalingType.Scale:
+            scale = attributes.ScaleFactor
+        with open(path, "wb") as handle:
+            handle.write(pdf(*page, scale, 10 - 5 * scale))
+        return True
+
+    return print_drawing
+
+
+def margins(path, sheet):
+    """The clear space left, below, right and above a sheet on its page."""
+    document = pypdfium2.PdfDocument(path)
+    page = [edge / printing.MM for edge in document[0].get_mediabox()]
+    document.close()
+    _, box = printing.placed(path, sheet)
+    return [box[0] - page[0], box[1] - page[1], page[2] - box[2], page[3] - box[3]]
 
 
 def test_parts_with_the_same_number_share_one_drawing(tmp_path):
@@ -129,6 +183,28 @@ def test_the_scale_fits_the_model(tmp_path):
     utils.TSD.DrawingHandler.return_value.SetActiveDrawing.assert_called_once()
 
 
+def test_the_sheet_size_is_set_before_the_drawing_is_made(tmp_path):
+    utils = make_utils(tmp_path)
+    make_model(utils, (0, 0, 0), (1000, 1000, 1000))
+    drawing = utils.TSD.GADrawing.return_value
+    sizes = []
+    drawing.Insert.side_effect = lambda: sizes.append(drawing.Layout.SheetSize) or True
+
+    drawings.create_general_arrangement(utils, sheet_size="A0")
+
+    utils.TSD.Size.assert_called_once_with(1152.0, 804.0)
+    assert sizes == [utils.TSD.Size.return_value]
+
+
+def test_the_sheet_size_is_left_to_the_drawing_properties(tmp_path):
+    utils = make_utils(tmp_path)
+    make_model(utils, (0, 0, 0), (1000, 1000, 1000))
+    drawings.create_general_arrangement(utils)
+    utils.TSD.Size.assert_not_called()
+    with pytest.raises(ValueError, match="A0, A1"):
+        drawings.create_general_arrangement(utils, sheet_size="B1")
+
+
 def test_a_drawing_that_cannot_be_finished_is_removed(tmp_path):
     utils = make_utils(tmp_path)
     make_model(utils, (0, 0, 0), (1000, 1000, 1000))
@@ -179,9 +255,9 @@ def test_an_existing_pdf_is_not_replaced(tmp_path):
     utils.TSD.DrawingHandler.return_value.PrintDrawing.assert_not_called()
 
 
-def one_ga(tmp_path, monkeypatch):
+def one_ga(tmp_path, monkeypatch, sheet=(557, 383)):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
-    utils = make_utils(tmp_path, [make_drawing("GADrawing", "[1]", "1 - GA")])
+    utils = make_utils(tmp_path, [make_drawing("GADrawing", "[1]", "1 - GA", sheet=sheet)])
     return utils, utils.TSD.DrawingHandler.return_value
 
 
@@ -248,7 +324,7 @@ def test_an_api_error_fails_that_drawing_only(tmp_path, monkeypatch):
 
 
 def test_the_paper_size_is_passed_to_tekla_and_checked(tmp_path, monkeypatch):
-    utils, handler = one_ga(tmp_path, monkeypatch)
+    utils, handler = one_ga(tmp_path, monkeypatch, sheet=(1152, 804))    # too big for A1
     handler.PrintDrawing.side_effect = writes_pdf    # writes an A2 page
 
     result = drawings.print_drawings(utils, paper_size="A1")
@@ -256,6 +332,106 @@ def test_the_paper_size_is_passed_to_tekla_and_checked(tmp_path, monkeypatch):
     assert handler.PrintDrawing.call_args.args[1].PaperSize is utils.TSD.DotPrintPaperSize.A1
     assert result["sizes"] == [(594, 420)]
     assert result["warnings"] == ["1 - GA: asked for A1, but the page is 594 x 420 mm"]
+
+
+@pytest.mark.parametrize("sheet, page", [
+    ((1152, 804), (1189, 841)),
+    ((804, 557), (841, 594)),
+    ((260, 173), (297, 210)),     # Tekla chooses Letter
+    ((297, 210), (297, 210)),     # Tekla wants a margin that A4 has no room for
+    ((210, 297), (210, 297)),
+    ((1000, 257), (1051, 297)),   # the A size it fits on is A0, so Tekla's choice stays
+])
+def test_a_drawing_is_printed_at_full_size_in_the_middle_of_its_paper(
+        tmp_path, monkeypatch, sheet, page):
+    utils, handler = one_ga(tmp_path, monkeypatch, sheet)
+    handler.PrintDrawing.side_effect = like_tekla(utils)
+
+    result = drawings.print_drawings(utils)
+
+    assert result["sizes"] == [page]
+    assert result["scales"] == [pytest.approx(1)]
+    assert result["warnings"] == []
+    left, bottom, right, top = margins(result["files"][0], sheet)
+    assert (left, bottom) == pytest.approx((right, top), abs=0.01)
+    assert (left, bottom) == pytest.approx(((page[0] - sheet[0]) / 2,
+                                            (page[1] - sheet[1]) / 2), abs=0.01)
+
+
+def test_a_bigger_paper_does_not_enlarge_the_drawing(tmp_path, monkeypatch):
+    utils, handler = one_ga(tmp_path, monkeypatch, sheet=(804, 557))
+    handler.PrintDrawing.side_effect = like_tekla(utils)
+
+    result = drawings.print_drawings(utils, paper_size="A0")
+
+    assert result["sizes"] == [(1189, 841)] and result["scales"] == [pytest.approx(1)]
+    assert result["warnings"] == []
+
+
+def test_a_drawing_too_big_for_the_paper_asked_for_is_shrunk_with_a_warning(
+        tmp_path, monkeypatch):
+    utils, handler = one_ga(tmp_path, monkeypatch, sheet=(804, 557))
+    handler.PrintDrawing.side_effect = like_tekla(utils)
+
+    result = drawings.print_drawings(utils, paper_size="A3")
+
+    assert result["sizes"] == [(420, 297)]
+    assert result["scales"] == [pytest.approx(0.5038, abs=0.0001)]
+    assert result["warnings"] == ["1 - GA: not to scale, printed at 50.4% of full size "
+                                  "because its 804 x 557 mm sheet does not fit on A3"]
+
+
+def test_a_sheet_bigger_than_any_paper_is_shrunk_and_not_cut_off(tmp_path, monkeypatch):
+    utils, handler = one_ga(tmp_path, monkeypatch, sheet=(2400, 900))
+    handler.PrintDrawing.side_effect = like_tekla(utils)
+
+    result = drawings.print_drawings(utils)
+
+    [path] = result["files"]
+    scale, box = printing.placed(path, (2400, 900))
+    assert scale < 1 and printing.holds(result["sizes"][0], box)
+    assert "does not fit on any paper Tekla has" in result["warnings"][0]
+
+
+def test_a_pdf_that_cannot_be_changed_is_kept_as_tekla_wrote_it(tmp_path, monkeypatch):
+    utils, handler = one_ga(tmp_path, monkeypatch, sheet=(260, 173))
+    handler.PrintDrawing.side_effect = like_tekla(utils)
+    monkeypatch.setattr(printing, "set_paper", Mock(side_effect=PermissionError("in use")))
+
+    result = drawings.print_drawings(utils)
+
+    assert result["sizes"] == [(279, 216)] and result["scales"] == [pytest.approx(1)]
+    assert "off centre" in result["warnings"][0] and "in use" in result["warnings"][0]
+
+
+def test_a_print_whose_scale_cannot_be_read_says_so(tmp_path, monkeypatch):
+    utils, handler = one_ga(tmp_path, monkeypatch)
+
+    def writes_no_lines(drawing, attributes, path):
+        with open(path, "wb") as handle:
+            handle.write(pdf(line=""))
+        return True
+
+    handler.PrintDrawing.side_effect = writes_no_lines
+
+    result = drawings.print_drawings(utils)
+
+    assert result["scales"] == [None]
+    assert result["warnings"] == ["1 - GA: could not check that it is complete and to scale"]
+
+
+def test_the_reply_says_which_prints_are_to_scale(tmp_path, monkeypatch):
+    existing = [make_drawing("GADrawing", "[1]", "1 - GA", sheet=(804, 557)),
+                make_drawing("SinglePartDrawing", "[P.1]", "P1 - STANDARD", sheet=(297, 210))]
+    utils = make_utils(tmp_path, existing)
+    utils.TSD.DrawingHandler.return_value.PrintDrawing.side_effect = like_tekla(utils)
+    monkeypatch.setattr(tools, "tekla", utils)
+
+    reply = asyncio.run(tools.print_drawings({"paper_size": "A4"}))
+
+    assert "1 - GA.pdf (297 x 210 mm, 34.7% of full size)" in reply
+    assert "P1 - STANDARD.pdf (297 x 210 mm, true to scale)" in reply
+    assert "Warning, 1 - GA: not to scale" in reply and "100% (actual size)" in reply
 
 
 def test_pdfs_go_where_the_print_dialog_saves_them(tmp_path, monkeypatch):

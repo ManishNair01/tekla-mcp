@@ -2,13 +2,16 @@
 
 The Open API hands printing to DPMPrinterCommand.exe and reports success even
 when that program writes nothing. This finds the folder to print to, gives the
-program what it needs, checks what it wrote and reads why it did not.
+program what it needs, checks what it wrote and reads why it did not. It also
+puts a drawing printed at full size in the middle of the right paper.
 
 Nothing here talks to Tekla.
 """
 
 import ctypes
 import glob
+import io
+import math
 import os
 import re
 import tempfile
@@ -20,6 +23,8 @@ from typing import List, Optional, Tuple
 # Millimetres, short side first
 PAPER_SIZES = {"A0": (841, 1189), "A1": (594, 841), "A2": (420, 594),
                "A3": (297, 420), "A4": (210, 297), "A5": (148, 210)}
+MM = 72 / 25.4    # PDF points in a millimetre
+Box = Tuple[float, float, float, float]    # left, bottom, right, top
 
 
 def ensure_session_name() -> str:
@@ -99,15 +104,102 @@ def page_size(path: str) -> Optional[Tuple[int, int]]:
         data = handle.read()
     if not data.startswith(b"%PDF"):
         return None
-    box = re.search(rb"/MediaBox\s*\[\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)", data)
+    box = re.search(rb"/MediaBox\s*\[" + rb"\s*(-?[\d.]+)" * 4, data)
     if not box:
         return None
     left, bottom, right, top = (float(value) for value in box.groups())
-    return round((right - left) * 25.4 / 72), round((top - bottom) * 25.4 / 72)
+    return round((right - left) / MM), round((top - bottom) / MM)
 
 
 def is_paper(size: Tuple[int, int], paper: str) -> bool:
     return all(abs(a - b) <= 2 for a, b in zip(sorted(size), PAPER_SIZES[paper]))
+
+
+def fits(sheet: Tuple[float, float], paper: Tuple[float, float]) -> bool:
+    """Whether a paper, turned to suit, has room for a drawing sheet at full size."""
+    return all(side <= room + 1 for side, room in zip(sorted(sheet), sorted(paper)))
+
+
+def best_paper(sheet: Tuple[float, float], page: Tuple[float, float]) -> Tuple[float, float]:
+    """
+    The paper for a sheet at full size: the smallest A size it fits on.
+
+    Tekla's own page would not do. It wants a margin around the sheet, which an A4
+    sheet does not have on A4, and it takes American sizes if they are smaller. Its
+    page is kept when the A size is much bigger, as for a long sheet.
+    """
+    sizes = [size for size in PAPER_SIZES.values() if fits(sheet, size)]
+    best = min(sizes, key=math.prod, default=page)
+    return best if math.prod(best) < 1.1 * math.prod(page) else page
+
+
+def placed(path: str, sheet: Tuple[float, float]) -> Optional[Tuple[float, Box]]:
+    """
+    How Tekla put a drawing sheet on the page of a PDF, read from the file.
+
+    Every line is drawn through the same matrix, which holds the scale and the
+    sheet's lower left corner.
+
+    Returns:
+        The scale, 1 being full size, and the sheet's place in millimetres; None
+        if the file does not tell
+    """
+    import pypdfium2
+    import pypdfium2.raw as raw
+
+    if min(sheet) <= 0:
+        return None
+    try:
+        document = pypdfium2.PdfDocument(path)
+    except pypdfium2.PdfiumError:
+        return None
+    try:
+        lines = document[0].get_objects(filter=[raw.FPDF_PAGEOBJ_PATH], max_depth=1)
+        line = next(lines, None)
+        if line is None:
+            return None
+        matrix = line.get_matrix()
+    finally:
+        document.close()
+    # The sheet is drawn downwards, in points
+    corners = [matrix.on_point(x * MM, -y * MM) for x in (0, sheet[0]) for y in (0, sheet[1])]
+    across, up = zip(*corners)
+    return math.hypot(matrix.a, matrix.b), (min(across) / MM, min(up) / MM,
+                                            max(across) / MM, max(up) / MM)
+
+
+def holds(page: Tuple[float, float], box: Box) -> bool:
+    """Whether a page as Tekla wrote it shows the whole of a sheet, to a millimetre."""
+    left, bottom, right, top = box
+    return left > -1 and bottom > -1 and right < page[0] + 1 and top < page[1] + 1
+
+
+def is_full_size(scale: Optional[float]) -> bool:
+    return scale is not None and abs(scale - 1) < 0.0005
+
+
+def set_paper(path: str, box: Box, paper: Tuple[float, float]) -> None:
+    """
+    Make a PDF's page a paper, turned to suit, with the sheet at box in its middle.
+
+    Only the edges of the page move. What is drawn on it keeps its size.
+    """
+    import pypdfium2
+
+    left, bottom, right, top = box
+    width, height = sorted(paper, reverse=right - left >= top - bottom)
+    x, y = (left + right - width) / 2, (bottom + top - height) / 2
+    with open(path, "rb") as handle:
+        document = pypdfium2.PdfDocument(handle.read())
+    changed = io.BytesIO()
+    try:
+        document[0].set_mediabox(*(round(edge * MM, 3)
+                                   for edge in (x, y, x + width, y + height)))
+        document.save(changed)
+    finally:
+        document.close()
+    with open(path, "wb") as handle:
+        handle.write(changed.getvalue())
 
 
 def log_folders() -> List[str]:

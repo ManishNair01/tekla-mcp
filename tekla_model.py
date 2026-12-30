@@ -54,18 +54,20 @@ class TeklaModel(Operations):
         for folder in (tekla_bin, os.path.join(tekla_bin, "Net48Runtime")):
             if folder not in sys.path:
                 sys.path.append(folder)
-        for library in ("", ".Model", ".Drawing", ".Catalogs"):
+        for library in ("", ".Model", ".Drawing", ".Catalogs", ".Analysis"):
             clr.AddReference("Tekla.Structures" + library)
 
         import Tekla.Structures as structures
+        import Tekla.Structures.Analysis as analysis
         import Tekla.Structures.Catalogs as catalogs
         import Tekla.Structures.Drawing as drawing
         import Tekla.Structures.Geometry3d as geometry
         import Tekla.Structures.Model as model
+        import Tekla.Structures.Model.History as history
         import Tekla.Structures.Model.Operations as operations
 
-        self.TS, self.TSC, self.TSD = structures, catalogs, drawing
-        self.TSG, self.TSM, self.TSO = geometry, model, operations
+        self.TS, self.TSA, self.TSC, self.TSD = structures, analysis, catalogs, drawing
+        self.TSG, self.TSH, self.TSM, self.TSO = geometry, history, model, operations
 
     def get_model_info(self) -> Dict[str, str]:
         with tekla_call("read the model details"):
@@ -86,6 +88,18 @@ class TeklaModel(Operations):
             if not self.TSM.UI.ModelObjectSelector().Select(chosen):
                 raise TeklaAPIError("Tekla did not accept the selection.")
             return True
+
+    def select_object_by_guid(self, guid_str: str):
+        """Return the model object for a GUID string, or raise ValueError."""
+        try:
+            identifier = self.TS.Identifier(System.Guid(str(guid_str).strip()))
+        except Exception:
+            raise ValueError(f"Not a valid GUID: {guid_str!r}")
+        with tekla_call(f"find object {guid_str}"):
+            obj = self.model.SelectModelObject(identifier)
+        if obj is None:
+            raise ValueError(f"No model object found for GUID {guid_str!r}.")
+        return obj
 
     def select_by_guid(self, guids: List[str]) -> int:
         """Select the objects with these GUIDs and return how many were found."""

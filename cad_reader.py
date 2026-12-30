@@ -212,7 +212,7 @@ def _plain(name: str) -> str:
     return name.replace("_", " ")
 
 
-def _missing(path: str) -> str:
+def _missing(path: str, extensions=(".dwg", ".dxf")) -> str:
     """Say a drawing is not there, and which drawings on this PC it may be."""
     home = os.path.expanduser("~")
     folders = [os.path.dirname(path)]
@@ -221,7 +221,7 @@ def _missing(path: str) -> str:
     for folder in dict.fromkeys(folders):
         try:
             drawings += [entry.path for entry in os.scandir(folder)
-                         if entry.is_file() and entry.name.lower().endswith((".dwg", ".dxf"))]
+                         if entry.is_file() and entry.name.lower().endswith(extensions)]
         except OSError:
             continue
 
@@ -231,7 +231,8 @@ def _missing(path: str) -> str:
     same = [found for found in drawings if _plain(os.path.basename(found)) == wanted]
     if same:
         return f"{message} Did you mean: {', '.join(same)}"
-    if drawings:
+    # Other PDFs are as likely to be private papers as drawings, so they are not named
+    if drawings and ".pdf" not in extensions:
         newest = sorted(drawings, key=os.path.getmtime, reverse=True)[:5]
         return f"{message} Drawings found there: {', '.join(newest)}"
     return message

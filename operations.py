@@ -10,7 +10,7 @@ import re
 import time
 from contextlib import contextmanager
 from operator import attrgetter
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import clr
 import System
@@ -957,17 +957,18 @@ class Operations:
 
         batch = batch or time.strftime("%Y%m%d-%H%M%S")
         made = []
-        try:
-            for spec in specs:
-                made.append(self._insert_member(spec, batch))
-            if grid_values:
-                self._insert_grid(grid_values, replace_grid)
-            self.model.CommitChanges()
-        except Exception as e:
-            for member in made:
-                member.Delete()
-            self.model.CommitChanges()
-            raise TeklaAPIError(f"Failed to create members, nothing was kept: {str(e)}")
+        with self._model_coordinates():
+            try:
+                for spec in specs:
+                    made.append(self._insert_member(spec, batch))
+                if grid_values:
+                    self._insert_grid(grid_values, replace_grid)
+                self.model.CommitChanges()
+            except Exception as e:
+                for member in made:
+                    member.Delete()
+                self.model.CommitChanges()
+                raise TeklaAPIError(f"Failed to create members, nothing was kept: {str(e)}")
         return {"members": len(made), "batch": batch, "grid": bool(grid_values)}
 
     def remove_members(self, batch: str) -> int:
@@ -1006,8 +1007,26 @@ class Operations:
             return profile
         return None
 
-    def _member_specs(self, members: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Check every member and use the catalog's spelling of its names."""
+    @staticmethod
+    def _straight(member: Dict[str, Any]) -> Dict[str, Any]:
+        """Check the ends of a straight member. Raises ValueError if they are no use."""
+        ends = [member.get("start"), member.get("end")]
+        if not all(isinstance(point, (list, tuple)) and len(point) == 3
+                   and all(isinstance(value, (int, float)) for value in point)
+                   for point in ends):
+            raise ValueError("start and end need three numbers each")
+        if list(ends[0]) == list(ends[1]):
+            raise ValueError("start and end are the same point")
+        return {}
+
+    def _member_specs(self, members: List[Dict[str, Any]],
+                      shape: Optional[Callable] = None) -> List[Dict[str, Any]]:
+        """
+        Check every member and use the catalog's spelling of its names.
+
+        shape checks where a member goes and returns what to add to it; without
+        it the members are straight.
+        """
         profiles, prefixes, materials = self._catalog_names()
         specs, errors = [], []
         for number, member in enumerate(members, 1):
@@ -1020,13 +1039,11 @@ class Operations:
             if material.upper() not in materials:
                 errors.append(f"{label}: unknown material {material!r}")
 
-            ends = [member.get("start"), member.get("end")]
-            if not all(isinstance(point, (list, tuple)) and len(point) == 3
-                       and all(isinstance(value, (int, float)) for value in point)
-                       for point in ends):
-                errors.append(f"{label}: start and end need three numbers each")
-            elif list(ends[0]) == list(ends[1]):
-                errors.append(f"{label}: start and end are the same point")
+            placed = {}
+            try:
+                placed = (shape or self._straight)(member)
+            except ValueError as e:
+                errors.append(f"{label}: {e}")
 
             depth = str(member.get("depth", "middle")).upper()
             plane = str(member.get("plane", "middle")).upper()
@@ -1035,7 +1052,7 @@ class Operations:
             if plane not in ("MIDDLE", "LEFT", "RIGHT"):
                 errors.append(f"{label}: plane must be middle, left or right")
 
-            specs.append({**member, "profile": found,
+            specs.append({**member, **placed, "profile": found,
                           "material": materials.get(material.upper()),
                           "depth": depth, "plane": plane})
         if errors:
@@ -1052,6 +1069,10 @@ class Operations:
             beam = self.TSM.Beam()
         beam.StartPoint = self.TSG.Point(*map(float, start))
         beam.EndPoint = self.TSG.Point(*map(float, end))
+        return self._insert_as(beam, spec, batch)
+
+    def _insert_as(self, beam, spec: Dict[str, Any], batch: str):
+        """Insert a beam with the properties of a checked member."""
         beam.Profile.ProfileString = spec["profile"]
         beam.Material.MaterialString = spec["material"]
         beam.Name = str(spec.get("name") or "STEEL")

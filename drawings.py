@@ -3,6 +3,7 @@
 import os
 import re
 import time
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 import exporters
@@ -24,6 +25,10 @@ VIEWS = {
     "side": ((0, 1, 0), (0, 0, 1)),
 }
 SCALES = (5, 10, 15, 20, 25, 50, 75, 100, 150, 200, 250, 500, 1000)
+# Drawing sheets, in millimetres: the paper less the 18.5 mm margin on each side
+# that the environment's own A1 sheet has
+SHEET_SIZES = {"A0": (1152, 804), "A1": (804, 557), "A2": (557, 383), "A3": (383, 260),
+               "A4": (260, 173)}
 # Paper millimetres the longest side of a view should fit in
 VIEW_SIZE = 220
 # Model millimetres left around the parts in a view
@@ -96,7 +101,8 @@ def create_part_drawings(utils, kind: str, attributes: str = "standard") -> Dict
 
 def create_general_arrangement(utils, name: str = "GA", views: Optional[List[str]] = None,
                                scale: Optional[float] = None, attributes: str = "standard",
-                               selected_only: bool = False) -> Dict[str, Any]:
+                               selected_only: bool = False,
+                               sheet_size: Optional[str] = None) -> Dict[str, Any]:
     """
     Create a general arrangement drawing with plan and elevation views.
 
@@ -107,9 +113,10 @@ def create_general_arrangement(utils, name: str = "GA", views: Optional[List[str
         attributes: Name of saved drawing properties
         selected_only: Make the views cover the selected parts, not every part.
                        Whatever else lies within that space is shown too.
+        sheet_size: "A0" to "A4", landscape; as the drawing properties say if None
 
     Returns:
-        The drawing's "label", its "views" and the "scale" used
+        The drawing's "label", its "views", the "scale" used and the "sheet" size
     """
     views = list(views or VIEWS)
     unknown = [view for view in views if view not in VIEWS]
@@ -117,6 +124,9 @@ def create_general_arrangement(utils, name: str = "GA", views: Optional[List[str
         raise ValueError(f"Unknown view: {', '.join(unknown)}. Use plan, front or side.")
     if scale is not None and scale <= 0:
         raise ValueError("The scale must be more than 0.")
+    if sheet_size is not None and sheet_size not in SHEET_SIZES:
+        raise ValueError(f"Unknown sheet size: {sheet_size}. Use one of "
+                         f"{', '.join(SHEET_SIZES)}.")
     handler = _ready_handler(utils)
     _check_attributes(utils, "general_arrangement", attributes)
 
@@ -130,6 +140,10 @@ def create_general_arrangement(utils, name: str = "GA", views: Optional[List[str
         scale = next((s for s in SCALES if longest / s <= VIEW_SIZE), SCALES[-1])
 
     drawing = utils.TSD.GADrawing(name, attributes)
+    if sheet_size:
+        layout = drawing.Layout
+        layout.SheetSize = utils.TSD.Size(*map(float, SHEET_SIZES[sheet_size]))
+        drawing.Layout = layout
     if not drawing.Insert():
         raise ValueError("Tekla did not create the drawing.")
     finished = False
@@ -141,20 +155,21 @@ def create_general_arrangement(utils, name: str = "GA", views: Optional[List[str
             _add_view(utils, sheet, view_name, low, high, scale)
         drawing.PlaceViews()
         drawing.CommitChanges()
+        size = (float(sheet.Width), float(sheet.Height))
         finished = True
     finally:
         if handler.IsAnyDrawingOpen():
             handler.CloseActiveDrawing(finished)
         if not finished:
             drawing.Delete()
-    return {"label": _label(drawing), "views": views, "scale": scale}
+    return {"label": _label(drawing), "views": views, "scale": scale, "sheet": size}
 
 
 def print_drawings(utils, names: Optional[List[str]] = None, kind: Optional[str] = None,
                    paper_size: str = "Auto", color: str = "BlackAndWhite",
                    overwrite: bool = False) -> Dict[str, Any]:
     """
-    Print drawings to PDF files, one each.
+    Print drawings to PDF files, one each, true to scale if the paper allows it.
 
     They go to the folder the Print drawings dialog uses for this model, or to
     PlotFiles if it has saved none.
@@ -162,14 +177,14 @@ def print_drawings(utils, names: Optional[List[str]] = None, kind: Optional[str]
     Args:
         names: Drawing marks, names or list labels; every drawing if None
         kind: Only print drawings of this kind
-        paper_size: "Auto" or "A0" to "A5"
+        paper_size: "A0" to "A5", or "Auto" for the smallest that holds the sheet
         color: "BlackAndWhite", "GreyScale" or "Color"
         overwrite: Replace PDF files that are already there
 
     Returns:
-        The "folder", the "files" written and checked, their page "sizes",
-        "failed" as (label, reason), "warnings" and the labels printed though
-        "out_of_date"
+        The "folder", the "files" written and checked, their page "sizes" and
+        "scales", 1 being full size and None unknown, "failed" as (label, reason),
+        "warnings" and the labels printed though "out_of_date"
     """
     if paper_size != "Auto" and paper_size not in printing.PAPER_SIZES:
         raise ValueError(f"Unknown paper size: {paper_size}. Use Auto or "
@@ -201,37 +216,92 @@ def print_drawings(utils, names: Optional[List[str]] = None, kind: Optional[str]
     printing.check_writable(folder)
     session = printing.ensure_session_name()
 
-    result = {"folder": folder, "files": [], "sizes": [], "failed": [],
+    result = {"folder": folder, "files": [], "sizes": [], "scales": [], "failed": [],
               "warnings": [], "out_of_date": []}
     for drawing, path in jobs:
         label, status = _label(drawing), str(drawing.UpToDateStatus)
-        before, started = _modified(path), time.time()
+        write = partial(_write_pdf, utils, handler, drawing, path, color, session)
         try:
-            attributes = utils.TSD.DPMPrinterAttributes()
-            attributes.OutputType = utils.TSD.DotPrintOutputType.PDF
-            attributes.PaperSize = getattr(utils.TSD.DotPrintPaperSize, paper_size)
-            attributes.ColorMode = getattr(utils.TSD.DotPrintColor, color)
-            accepted = handler.PrintDrawing(drawing, attributes, path)
+            size, scale, notes = _print_to_scale(write, drawing, path, paper_size)
+        except ValueError as error:
+            result["failed"].append((label, str(error)))
+            continue
         except Exception as error:
             result["failed"].append(
                 (label, f"Tekla's print call raised {type(error).__name__}: {error}"))
             continue
-
-        written = _modified(path) not in (None, before)
-        size = printing.page_size(path) if written else None
-        if not size:
-            reason = ("the file Tekla wrote is not a readable PDF" if written
-                      else _why_not_printed(accepted, started, session))
-            result["failed"].append((label, reason))
-            continue
         result["files"].append(path)
         result["sizes"].append(size)
+        result["scales"].append(scale)
+        result["warnings"] += [f"{label}: {note}" for note in notes]
         if paper_size != "Auto" and not printing.is_paper(size, paper_size):
             result["warnings"].append(
                 f"{label}: asked for {paper_size}, but the page is {size[0]} x {size[1]} mm")
         if status not in UP_TO_DATE:
             result["out_of_date"].append(f"{label} ({status})")
     return result
+
+
+def _print_to_scale(write, drawing, path: str, paper_size: str):
+    """
+    Print a drawing at full size, or shrunk to fit if the paper is too small for it.
+
+    Returns the page size, the scale it was printed at and what to warn about.
+    """
+    view, notes = drawing.GetSheet(), []
+    sheet = float(view.Width), float(view.Height)
+    paper = printing.PAPER_SIZES.get(paper_size)    # none for Auto
+    full_size = not paper or printing.fits(sheet, paper)
+    if full_size:
+        # Left to itself, Tekla scales the sheet to fill the paper. At full size it
+        # wants a margin around it as well, so it chooses a page that is big enough
+        size, place = write("Auto", 1.0), printing.placed(path, sheet)
+        if place and not printing.holds(size, place[1]):
+            os.remove(path)    # cut off, being bigger than any paper Tekla has
+            full_size = False
+    if not full_size:
+        size, place = write(paper_size, None), printing.placed(path, sheet)
+    elif place:
+        try:
+            printing.set_paper(path, place[1], paper or printing.best_paper(sheet, size))
+            size = printing.page_size(path)
+        except (OSError, RuntimeError) as error:
+            notes.append("its page is as Tekla made it, with the sheet off centre, because "
+                         f"the PDF could not be changed ({error})")
+
+    scale = place[0] if place else None
+    if scale is None:
+        notes.append("could not check that it is complete and to scale")
+    elif not printing.is_full_size(scale):
+        why = "" if full_size else (
+            f" because its {sheet[0]:.0f} x {sheet[1]:.0f} mm sheet does not fit on "
+            f"{paper_size if paper else 'any paper Tekla has'}")
+        notes.append(f"not to scale, printed at {scale:.1%} of full size{why}")
+    return size, scale, notes
+
+
+def _write_pdf(utils, handler, drawing, path: str, color: str, session: str, paper: str,
+               scaling: Optional[float]):
+    """
+    Have Tekla print a drawing to a PDF, scaled to fill the paper if scaling is None.
+
+    Returns the page size. Raises ValueError saying why if there is no PDF.
+    """
+    attributes = utils.TSD.DPMPrinterAttributes()
+    attributes.OutputType = utils.TSD.DotPrintOutputType.PDF
+    attributes.PaperSize = getattr(utils.TSD.DotPrintPaperSize, paper)
+    attributes.ColorMode = getattr(utils.TSD.DotPrintColor, color)
+    if scaling:
+        attributes.ScalingMethod = utils.TSD.DotPrintScalingType.Scale
+        attributes.ScaleFactor = scaling
+    before, started = _modified(path), time.time()
+    accepted = handler.PrintDrawing(drawing, attributes, path)
+    if _modified(path) in (None, before):
+        raise ValueError(_why_not_printed(accepted, started, session))
+    size = printing.page_size(path)
+    if not size:
+        raise ValueError("the file Tekla wrote is not a readable PDF")
+    return size
 
 
 def _why_not_printed(accepted: bool, started: float, session: str) -> str:
