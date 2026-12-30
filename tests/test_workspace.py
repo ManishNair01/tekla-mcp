@@ -187,3 +187,51 @@ def test_tekla_info_leaves_the_user_out():
     tekla.TS.TeklaStructuresInfo.GetCurrentUser.return_value = "someone@example.com"
     info = workspace.query_catalogs_and_settings(tekla, {"catalog": "tekla_info"})
     assert "someone@example.com" not in info.values()
+
+
+@pytest.mark.parametrize("rgb, alpha", [
+    ([255, 0, 0], 1.0),
+    ([-0.1, 0, 0], 1.0),
+    ([1, 0, 0], 1.5),
+])
+def test_color_rejects_out_of_range_values(rgb, alpha):
+    tekla = _mock_tekla()
+    with pytest.raises(ValueError, match="between 0.0 and 1.0"):
+        workspace._color(tekla.TSM.UI, rgb, alpha)
+
+
+def test_create_base_point_parses_numeric_strings_and_rejects_bool():
+    tekla = _mock_tekla()
+    info = tekla.model.GetProjectInfo.return_value
+    info.GetBasePoints.return_value = []
+    bp = tekla.TSM.BasePoint.return_value
+    bp.Insert.return_value = True
+
+    workspace.manage_model_workspace(tekla, {
+        "action": "create_base_point",
+        "name": "BP1",
+        "north_south": "12.5",
+        "angle_to_north": 0.5,
+    })
+    assert bp.NorthSouth == 12.5
+    assert bp.AngleToNorth == 0.5
+
+    with pytest.raises(ValueError, match="radians"):
+        workspace.manage_model_workspace(tekla, {
+            "action": "create_base_point", "name": "BP3", "angle_to_north": 45})
+
+    with pytest.raises(ValueError, match="not a boolean"):
+        workspace.manage_model_workspace(tekla, {
+            "action": "create_base_point",
+            "name": "BP2",
+            "elevation": True,
+        })
+
+
+def test_get_model_history_handles_none():
+    tekla = _mock_tekla()
+    tekla.TSH.ModelHistory.GetLocalChanges.return_value = None
+    assert workspace.manage_model_workspace(tekla, {"action": "get_model_history"}) == {
+        "modified_count": 0,
+        "deleted_count": 0,
+    }

@@ -431,7 +431,7 @@ class Operations:
             raise TeklaAPIError(f"Could not write the numbering macro {path}: {e}")
         return name
 
-    def select_by_filter_name(self, filter_name: str) -> int:
+    def select_by_filter_name(self, filter_name: str) -> Dict[str, Any]:
         """
         Select what a saved Tekla selection filter matches.
 
@@ -441,14 +441,17 @@ class Operations:
             filter_name: Name of a saved filter, without ".SObjGrp"
 
         Returns:
-            Number of objects selected
+            How many objects were "selected", how many of the matches are "parts",
+            "all_parts" in the model, and the "problem" with the filter if it
+            matched every part and its file shows why
 
         Raises:
             ValueError: If there is no filter with that name
         """
         folders = self._settings_folders()
-        if not any(os.path.isfile(os.path.join(folder, f"{filter_name}.SObjGrp"))
-                   for folder in folders):
+        path = next((path for path in (os.path.join(folder, f"{filter_name}.SObjGrp")
+                                       for folder in folders) if os.path.isfile(path)), None)
+        if path is None:
             known = sorted({os.path.splitext(os.path.basename(path))[0]
                             for folder in folders
                             for path in glob.glob(os.path.join(
@@ -459,12 +462,40 @@ class Operations:
         try:
             selector = self.model.GetModelObjectSelector()
             matches = self._read_all(selector.GetObjectsByFilterName(filter_name))
+            result = {"selected": 0, "parts": 0, "all_parts": 0, "problem": None}
             if not matches:
-                return 0
+                return result
+            result["parts"] = sum(isinstance(item, self.TSM.Part) for item in matches)
+            result["all_parts"] = self._part_total()
             self.select_objects(matches)
-            return len(self.get_selected_objects())
+            result["selected"] = len(self.get_selected_objects())
         except Exception as e:
             raise TeklaAPIError(f"Failed to apply filter {filter_name!r}: {str(e)}")
+        if result["parts"] and result["parts"] == result["all_parts"]:
+            result["problem"] = self._filter_problem(path)
+        return result
+
+    def _part_total(self) -> int:
+        """How many parts the model has, without reading them."""
+        parts = System.Array[System.Type]([self.TSM.Part])
+        return self.model.GetModelObjectSelector().GetAllObjectsWithType(parts).GetSize()
+
+    @staticmethod
+    def _filter_problem(path: str) -> Optional[str]:
+        """Why a saved filter matches everything, as far as its file shows it.
+
+        An empty filter matches everything, and a badly written one can do so too.
+        """
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            if "SECTION_OBJECT_GROUP" not in handle.read():
+                return "it has no conditions"
+        from System.Globalization import CultureInfo
+        from Tekla.Structures.Filtering import Filter
+        try:
+            Filter(path, CultureInfo.InvariantCulture)
+        except Exception:
+            return "Tekla's filter library cannot read it, so it may be badly written"
+        return None
 
     def show_only_selected(self, unselected: str = "hidden") -> int:
         """

@@ -205,3 +205,40 @@ def test_manage_assemblies_reports_refused_parts():
     assembly.Modify.return_value = False
     with pytest.raises(TeklaAPIError, match="did not save"):
         detailing.manage_assemblies(tekla, args)
+
+
+def test_create_bolts_checks_half_cut_length_each_side():
+    tekla, args = _bolt_tekla()
+    made = recorded(tekla, "BoltArray")
+    points = []
+    tekla.TSG.Point.side_effect = lambda x, y, z: MagicMock(X=x, Y=y, Z=z)
+    original_along = detailing._along
+
+    def capture_along(t, spot, axis, distance):
+        points.append(distance)
+        return original_along(t, spot, axis, distance)
+
+    from unittest.mock import patch
+    with patch.object(detailing, "_along", side_effect=capture_along):
+        detailing.create_bolts(tekla, {**args, "cut_length": 120.0})
+
+    assert made[0].CutLength == 120.0
+    assert set(points) == {-60.0, 60.0}
+
+
+def test_create_welds_sets_intermittent_type():
+    tekla = fake_tekla()
+    args = {"main_part_guid": guid(tekla.add("Beam")),
+            "secondary_part_guid": guid(tekla.add("Beam"))}
+    made = recorded(tekla, "Weld")
+
+    detailing.create_welds(tekla, {**args, "length_above": 50.0, "pitch_above": 150.0})
+    assert made[0].IntermittentType is tekla.TSM.BaseWeld.WeldIntermittentTypeEnum.CHAIN_INTERMITTENT
+
+    detailing.create_welds(tekla, {**args, "length_above": 50.0})
+    assert made.pop().IntermittentType is not (
+        tekla.TSM.BaseWeld.WeldIntermittentTypeEnum.CHAIN_INTERMITTENT)
+
+    detailing.create_welds(tekla, {**args, "intermittent_type": "staggered",
+                                   "length_above": 50.0, "pitch_above": 150.0})
+    assert made[1].IntermittentType is tekla.TSM.BaseWeld.WeldIntermittentTypeEnum.STAGGERED_INTERMITTENT

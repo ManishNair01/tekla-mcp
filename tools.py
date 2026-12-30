@@ -93,7 +93,8 @@ TOOLS = [
           "name": NAMES, "profile": NAMES, "material": NAMES, "finish": NAMES,
           "phase": {"type": "integer", "description": "Phase number"}}),
     tool("select_elements_by_filter_name",
-         "Select the objects matched by a selection filter saved in Tekla.",
+         "Select the objects matched by a selection filter saved in Tekla. Warns if that is "
+         "every part in the model, as it is with an empty or badly written filter.",
          {"filter_name": {"type": "string", "description": "The saved filter's name"}},
          required=["filter_name"]),
     tool("select_elements_by_guid", "Select objects by their GUIDs.",
@@ -738,7 +739,8 @@ TOOLS = [
           "bolt_size": {"type": "number", "default": 20.0},
           "bolt_standard": {"type": "string",
                             "description": "From the bolt catalog; see query_catalogs_and_settings"},
-          "cut_length": {"type": "number", "default": 100.0},
+          "cut_length": {"type": "number", "default": 100.0,
+           "description": "Tekla looks for the plates half this far to each side of the bolt plane"},
           "tolerance": {"type": "number", "default": 2.0},
           "bolt": {"type": "boolean", "default": True},
           "site_or_workshop": {"type": "string", "enum": ["site", "workshop"], "default": "site"},
@@ -760,6 +762,8 @@ TOOLS = [
           "type_below": {"type": "string", "enum": list(detailing.WELD_TYPES), "default": "none"},
           "shop_weld": {"type": "boolean", "default": True},
           "around_weld": {"type": "boolean", "default": False},
+          "intermittent_type": {"type": "string", "enum": list(detailing.INTERMITTENT_TYPES),
+           "description": "chain if pitch_above is given, otherwise continuous"},
           "length_above": {"type": "number"},
           "pitch_above": {"type": "number"},
           "polygon_points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}},
@@ -859,8 +863,10 @@ TOOLS = [
           "catalog_name": {"type": "string", "description": "A mesh from the mesh catalog"},
           "longitudinal_size": {"type": "string"},
           "cross_size": {"type": "string"},
-          "longitudinal_distances": {"type": "array", "items": {"type": "number"}},
-          "cross_distances": {"type": "array", "items": {"type": "number"}},
+          "longitudinal_distances": {"type": "array", "items": {"type": "number"},
+           "description": "Mesh only, mm. One distance fills the mesh; several are laid once each, in order"},
+          "cross_distances": {"type": "array", "items": {"type": "number"},
+           "description": "Mesh only, mm. Same as longitudinal_distances, for the bars across"},
           "patterns": {"type": "array", "items": {"type": "array", "items": {"type": "number"}},
                        "description": "Where the strands are in the cross-section"},
           "pull_per_strand": {"type": "number"},
@@ -927,7 +933,7 @@ TOOLS = [
           "north_south": {"type": "number"},
           "east_west": {"type": "number"},
           "elevation": {"type": "number"},
-          "angle_to_north": {"type": "number"},
+          "angle_to_north": {"type": "number", "description": "In radians, as Tekla keeps it"},
           "location_in_model": {"type": "array", "items": {"type": "number"}},
           "confirm": {"type": "boolean", "default": False}},
          required=["action"]),
@@ -982,8 +988,10 @@ TOOLS = [
           "shapes": {"type": "array", "items": {"type": "object"},
                      "description": "Each has a type and: line start, end; polyline or "
                                     "polygon points; rectangle start with end or width, height; "
-                                    "circle center, radius; arc start, end with radius or "
-                                    "point_on_arc; and maybe a color"}},
+                                    "circle center, radius; arc start, end with point_on_arc, "
+                                    "or with radius for the short arc on the left going from "
+                                    "start to end (negative for the long one); and maybe a "
+                                    "color"}},
          required=["shapes"]),
     tool("export_fabrication_and_model",
          "Export native Tekla fabrication/model formats into the model's Exports folder: "
@@ -1045,7 +1053,7 @@ TOOLS = [
          "CHANGES THE MODEL (except list). List, attach, detach (confirm=true) or control visibility of point clouds.",
          {"action": {"type": "string", "enum": list(collaboration.POINT_CLOUD_ACTIONS)},
           "guid": {"type": "string"},
-          "path": {"type": "string", "description": "Full path or URL of the point cloud"},
+          "path": {"type": "string", "description": "Full local path of the point cloud file"},
           "scale": {"type": "number", "default": 1.0},
           "offset": {"type": "array", "items": {"type": "number"}},
           "rotation_z": {"type": "number", "default": 0.0},
@@ -1504,11 +1512,17 @@ async def export_to_xlsx(args: Dict[str, Any]) -> str:
 async def select_elements_by_filter_name(args: Dict[str, Any]) -> str:
     """Select what a saved selection filter matches."""
     filter_name = args["filter_name"]
-    count = tekla.select_by_filter_name(filter_name)
-    if not count:
+    found = tekla.select_by_filter_name(filter_name)
+    if not found["selected"]:
         return (f"Filter '{filter_name}' matches nothing. "
                 "The current selection was not changed.")
-    return f"Selected {count} objects with filter '{filter_name}'."
+    reply = (f"Selected {found['selected']} objects with filter '{filter_name}', "
+             f"{found['parts']} of them parts.")
+    if found["parts"] and found["parts"] == found["all_parts"]:
+        why = f": {found['problem']}" if found["problem"] else ""
+        reply = (f"WARNING: filter '{filter_name}' matches every part in the model{why}. "
+                 "Check with the user before changing or deleting the selection. " + reply)
+    return reply
 
 
 async def show_only_selected(args: Dict[str, Any]) -> str:
@@ -1858,8 +1872,9 @@ class ServerWithTools(MCPServer):
         return await super().list_tools() + TOOLS
 
     async def call_tool(self, name, arguments, context=None):
+        arguments = arguments or {}
         if self.remote:
-            check_remote_arguments(arguments or {})
+            check_remote_arguments(arguments)
         if self.before_call:
             self.before_call()
         if name not in HANDLERS:

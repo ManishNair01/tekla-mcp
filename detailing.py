@@ -27,6 +27,12 @@ WELD_TYPES = {
     "edge": "WELD_TYPE_EDGE",
 }
 
+INTERMITTENT_TYPES = {
+    "continuous": "CONTINUOUS",
+    "chain": "CHAIN_INTERMITTENT",
+    "staggered": "STAGGERED_INTERMITTENT",
+}
+
 HOLE_TYPES = {
     "oversized": "HOLE_TYPE_OVERSIZED",
     "slotted": "HOLE_TYPE_SLOTTED",
@@ -216,7 +222,8 @@ def create_bolts(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
         if missed:
             raise TeklaAPIError(
                 f"The bolts do not go through {', '.join(missed)}. Check the positions, and try "
-                f"another rotation than {rotation!r}. Nothing was kept.")
+                f"another rotation than {rotation!r}, or a larger cut_length: it has to reach "
+                "through the plates, half of it to each side. Nothing was kept.")
 
     return {
         "guid": _guid(bolts),
@@ -247,7 +254,7 @@ def _missed(tekla, bolts, parts) -> list:
     system = bolts.GetCoordinateSystem()
     axis = system.AxisX.Cross(system.AxisY)
     axis.Normalize()
-    reach = float(bolts.CutLength) or 100.0
+    reach = abs(float(bolts.CutLength) or 100.0) / 2.0
     raw = tekla.TSM.Solid.SolidCreationTypeEnum.RAW
     spots = list(bolts.BoltPositions)
     missed, used = [], set()
@@ -307,6 +314,13 @@ def create_welds(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
             weld.LengthAbove = float(args["length_above"])
         if args.get("pitch_above") is not None:
             weld.PitchAbove = float(args["pitch_above"])
+        if args.get("intermittent_type") is not None:
+            weld.IntermittentType = _resolve_enum(
+                tsm.BaseWeld.WeldIntermittentTypeEnum, INTERMITTENT_TYPES,
+                args["intermittent_type"], "intermittent_type",
+            )
+        elif args.get("pitch_above"):    # a pitch is the step between separate welds
+            weld.IntermittentType = tsm.BaseWeld.WeldIntermittentTypeEnum.CHAIN_INTERMITTENT
         insert(made, weld, kind.replace("_", " "))
 
     return {

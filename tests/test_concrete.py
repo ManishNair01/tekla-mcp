@@ -9,6 +9,7 @@ from model_fakes import fake_tekla, guid, recorded
 
 LINE = [[0, 0, 0], [1000, 0, 0]]
 FACE = LINE + [[1000, 1000, 0]]
+REAL_FACE = concrete._face
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +77,41 @@ def test_a_catalog_mesh_brings_its_own_bars():
     assert (mesh.Length, mesh.Width) == (1000.0, 1000.0)
     assert [call.args[0] for call in mesh.LongitudinalDistances.Add.call_args_list] == [
         100.0, 200.0, 200.0]
+    assert (mesh.LongitudinalSpacingMethod
+            is tekla.TSM.RebarMesh.RebarMeshSpacingMethodEnum.SPACING_TYPE_MULTIPLE_VARYING_DISTANCES)
     mesh.OnPlaneOffsets.Add.assert_called_once()
+
+
+def test_one_distance_fills_the_mesh_when_the_other_way_is_uneven():
+    tekla = _tekla()
+    slab = tekla.add("Beam")
+    made = recorded(tekla, "RebarMesh")
+    concrete.create_reinforcement(tekla, {
+        "kind": "rebar_mesh", "father_guid": guid(slab), "polygon": FACE, "grade": "Fe500",
+        "size": "8", "longitudinal_distances": [100, 200], "cross_distances": [250]})
+    added = [call.args[0] for call in made[0].LongitudinalDistances.Add.call_args_list]
+    assert added == [100.0, 200.0]    # Tekla lays these once each
+    added = [call.args[0] for call in made[0].CrossDistances.Add.call_args_list]
+    assert set(added) == {250.0} and sum(added) >= 1000
+
+
+def test_a_mesh_spacing_must_be_more_than_zero():
+    tekla = _tekla()
+    with pytest.raises(ValueError, match="more than 0"):
+        concrete.create_reinforcement(tekla, {
+            "kind": "rebar_mesh", "father_guid": guid(tekla.add("Beam")), "polygon": FACE,
+            "grade": "Fe500", "size": "8", "longitudinal_distances": [100, 0]})
+
+
+def test_a_uniform_mesh_uses_same_distance_spacing():
+    tekla = _tekla()
+    slab = tekla.add("Beam")
+    made = recorded(tekla, "RebarMesh")
+    concrete.create_reinforcement(tekla, {
+        "kind": "rebar_mesh", "father_guid": guid(slab), "polygon": FACE,
+        "grade": "Fe500", "size": "8", "spacing": 200})
+    assert (made[0].LongitudinalSpacingMethod
+            is tekla.TSM.RebarMesh.RebarMeshSpacingMethodEnum.SPACING_TYPE_SAME_DISTANCE)
 
 
 def test_bars_outside_the_part_are_pointed_out():
@@ -164,3 +199,57 @@ def test_pours():
         concrete.manage_pours(tekla, args)
     with pytest.raises(ValueError, match="Unknown action"):
         concrete.manage_pours(tekla, {"action": "nope"})
+
+
+def test_list_reinforcement_handles_selected_rebar_set_and_mesh_size():
+    tekla = fake_tekla()
+    child1 = tekla.add("SingleRebar")
+    child1.GetNumberOfRebars.return_value = 3
+    child2 = tekla.add("SingleRebar")
+    child2.GetNumberOfRebars.return_value = 4
+    rset = tekla.add("RebarSet", FatherPart=tekla.add("Beam"))
+    rset.GetReinforcements.return_value = [child1, child2]
+    mesh = tekla.add("RebarMesh", Grade="Fe480", LongitudinalSize="8", CrossSize="7",
+                     Class=3, Father=tekla.add("Beam"))
+    # RebarSet selected twice should be deduplicated and not expanded into children
+    tekla.get_selected_objects.return_value = [rset, rset, mesh]
+    tekla._report.return_value = 10.0
+
+    result = concrete.list_reinforcement(tekla, {"selected_only": True})
+    assert result["total"] == 2
+    by_kind = {row["kind"]: row for row in result["reinforcement"]}
+    assert by_kind["rebar_set"]["bar_count"] == 7
+    assert by_kind["rebar_set"]["weight_kg"] == 20.0    # its two bars, 10 kg each
+    assert by_kind["rebar_mesh"]["size"] == "8/7"
+
+
+def test_the_bars_of_a_set_are_not_listed_again():
+    tekla = fake_tekla()
+    bar, loose = tekla.add("SingleRebar"), tekla.add("SingleRebar")
+    rset = tekla.add("RebarSet", FatherPart=tekla.add("Beam"))
+    rset.GetReinforcements.return_value = [bar]
+    enum = tekla.TSM.ModelObject.ModelObjectEnum
+    found = {enum.SINGLEREBAR: [bar, loose], enum.REBAR_SET: [rset]}
+    selector = tekla.model.GetModelObjectSelector.return_value
+    selector.GetAllObjectsWithType.side_effect = found.get
+    tekla._report.return_value = 1.0
+
+    rows = concrete.list_reinforcement(tekla, {})["reinforcement"]
+    assert [(row["kind"], row["guid"]) for row in rows] == [
+        ("single_bar", guid(loose)), ("rebar_set", guid(rset))]
+
+
+def test_face_rejects_non_3d_points():
+    with pytest.raises(ValueError, match=r"\[x, y, z\]"):
+        REAL_FACE(MagicMock(), [[0, 0], [1000, 0], [1000, 1000]])
+
+
+def test_rebar_mesh_validates_polygon_point_dimensions():
+    tekla = _tekla()
+    slab = tekla.add("Beam")
+    with pytest.raises(ValueError, match=r"\[x, y, z\]"):
+        concrete.create_reinforcement(tekla, {
+            "kind": "rebar_mesh", "father_guid": guid(slab),
+            "polygon": [[0, 0], [1000, 0], [1000, 1000]],
+            "grade": "Fe500", "size": "8",
+        })

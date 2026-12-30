@@ -51,3 +51,13 @@ def test_create_connection_reply_shows_teklas_status(status, expected, monkeypat
     tekla.create_connection.assert_called_once_with(146, "main", ["sec"], None)
     assert "146" in reply
     assert expected in reply
+
+
+def test_call_tool_normalizes_none_arguments(monkeypatch):
+    tekla = Mock()
+    tekla.zoom_to_selection.return_value = 1
+    monkeypatch.setattr(tools, "tekla", tekla)
+    server = tools.ServerWithTools("tekla", "")
+
+    result = asyncio.run(server.call_tool("zoom_to_selection", None))
+    assert result.content[0].text == "Zoomed 1 view(s) to the selected parts."

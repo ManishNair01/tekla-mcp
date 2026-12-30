@@ -174,3 +174,73 @@ def test_an_incomplete_shape_is_refused_before_the_drawing_opens():
         drawing_ops.sketch_in_drawing(tekla, {
             "drawing": "GA1", "shapes": [{"type": "line", "start": [0, 0]}]})
     handler.SetActiveDrawing.assert_not_called()
+
+
+@pytest.mark.parametrize("through, expected", [
+    ([50, 20], ([0, 0], [100, 0], 72.5)),       # short, above
+    ([50, -20], ([100, 0], [0, 0], 72.5)),      # short, below
+    ([50, 125], ([0, 0], [100, 0], -72.5)),     # long, above
+    ([50, -125], ([100, 0], [0, 0], -72.5)),    # long, below
+])
+def test_an_arc_through_a_point_is_on_its_side(through, expected):
+    """As Tekla printed them: left of start to end, short if the radius is positive."""
+    start, end, radius = drawing_ops._arc_for_tekla(
+        {"start": [0, 0], "end": [100, 0], "point_on_arc": through})
+    assert (start, end) == expected[:2]
+    assert radius == pytest.approx(expected[2])
+
+
+@pytest.mark.parametrize("shape, message", [
+    ({"point_on_arc": [50, 0]}, "one line"),
+    ({"radius": 40}, "No arc of radius"),
+])
+def test_an_impossible_arc_is_refused(shape, message):
+    with pytest.raises(ValueError, match=message):
+        drawing_ops._arc_for_tekla({"start": [0, 0], "end": [100, 0], **shape})
+
+
+def test_sketch_ignores_explicit_none_optional_fields():
+    d = _mock_drawing()
+    tekla, handler = _mock_tekla(d)
+    tekla.TSD.Rectangle.return_value.Insert.return_value = True
+    tekla.TSD.Arc.return_value.Insert.return_value = True
+
+    res = drawing_ops.sketch_in_drawing(tekla, {
+        "drawing": "GA1",
+        "shapes": [
+            {"type": "rectangle", "start": [0, 0], "end": None, "width": 100, "height": 50},
+            {"type": "arc", "start": [0, 0], "end": [100, 0], "point_on_arc": None, "radius": 60},
+        ],
+    })
+
+    assert res["created"] == 2
+    assert tekla.TSD.Arc.call_args.args[3] == 60.0
+    handler.CloseActiveDrawing.assert_called_once_with(True)
+
+
+@pytest.mark.parametrize("up_direction", [[0, 0], [1], ["a", 0], [True, 0]])
+def test_straight_dimension_rejects_invalid_up_direction(up_direction):
+    tekla, handler = _mock_tekla(_mock_drawing())
+    with pytest.raises(ValueError, match="up_direction"):
+        drawing_ops.annotate_drawing(tekla, {
+            "action": "add_straight_dimension",
+            "drawing": "GA1",
+            "points": [[0, 0], [100, 0]],
+            "up_direction": up_direction,
+        })
+    handler.CloseActiveDrawing.assert_called_once_with(False)
+
+
+def test_create_cast_unit_handles_part_without_assembly():
+    tekla, _ = _mock_tekla(_mock_drawing())
+    orphan, good = MagicMock(), MagicMock()
+    orphan.Identifier.GUID.ToString.return_value = "orphan-guid"
+    orphan.GetAssembly.return_value = None
+    good.GetAssembly.return_value.Identifier.GUID.ToString.return_value = "unit-guid"
+    tekla._selected_parts.return_value = [orphan, good]
+    tekla.TSO.Operation.IsNumberingUpToDate.return_value = True
+    tekla.TSD.CastUnitDrawing.return_value.Insert.return_value = True
+
+    result = drawing_ops.manage_drawings(tekla, {"action": "create_cast_unit"})
+    assert len(result["created"]) == 1
+    assert result["failed"] == ["orphan-guid"]

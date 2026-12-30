@@ -21,12 +21,18 @@ def enumerator(items):
     return result
 
 
+class Part:
+    pass
+
+
 @pytest.fixture
 def utils(tmp_path):
     """TeklaModel with a mocked Tekla API and one saved filter."""
     utils = TeklaModel.__new__(TeklaModel)
     utils.TSM = Mock()
     utils.TSO = Mock()
+    utils.TSM.Part = Part
+    utils._part_total = Mock(return_value=3)
     utils.TS = Mock()
     utils.model = Mock()
     utils.model.GetInfo.return_value.ModelPath = str(tmp_path)
@@ -50,7 +56,7 @@ def test_filter_name_selects_what_the_filter_returns(utils):
     objects_from_filter(utils).return_value = enumerator(["beam", "column"])
     selected(utils, ["beam", "column"])
 
-    assert utils.select_by_filter_name("steel") == 2
+    assert utils.select_by_filter_name("steel")["selected"] == 2
 
     objects_from_filter(utils).assert_called_once_with("steel")
     (items,), _ = utils.TSM.UI.ModelObjectSelector.return_value.Select.call_args
@@ -61,7 +67,7 @@ def test_filter_name_selects_what_the_filter_returns(utils):
 def test_filter_name_with_no_matches_keeps_the_selection(utils):
     objects_from_filter(utils).return_value = enumerator([])
 
-    assert utils.select_by_filter_name("steel") == 0
+    assert utils.select_by_filter_name("steel")["selected"] == 0
     utils.TSM.UI.ModelObjectSelector.return_value.Select.assert_not_called()
 
 
@@ -82,7 +88,33 @@ def test_filter_name_is_found_in_the_environment_folders(utils, tmp_path):
     objects_from_filter(utils).return_value = enumerator(["plate"])
     selected(utils, ["plate"])
 
-    assert utils.select_by_filter_name("plates") == 1
+    assert utils.select_by_filter_name("plates")["selected"] == 1
+
+
+def filter_reply(utils, monkeypatch, matches, problem=None):
+    objects_from_filter(utils).return_value = enumerator(matches)
+    selected(utils, matches)
+    utils._filter_problem = Mock(return_value=problem)
+    monkeypatch.setattr(tools, "tekla", utils)
+    return asyncio.run(tools.select_elements_by_filter_name({"filter_name": "steel"}))
+
+
+@pytest.mark.parametrize("problem", [None, "it has no conditions"])
+def test_a_filter_that_matches_every_part_is_warned_about(utils, monkeypatch, problem):
+    reply = filter_reply(utils, monkeypatch, [Part(), Part(), Part(), "grid"], problem)
+
+    assert reply.startswith("WARNING: filter 'steel' matches every part in the model")
+    assert "Selected 4 objects" in reply and "3 of them parts" in reply
+    assert (problem or "model. Check") in reply
+
+
+@pytest.mark.parametrize("matches", [["Part"], ["assembly", "grid"]])
+def test_a_filter_that_matches_some_parts_or_none_gives_no_warning(utils, monkeypatch, matches):
+    matches = [Part() if item == "Part" else item for item in matches]
+    reply = filter_reply(utils, monkeypatch, matches)
+
+    assert "WARNING" not in reply
+    utils._filter_problem.assert_not_called()
 
 
 @pytest.mark.parametrize("mode, enum_name", [

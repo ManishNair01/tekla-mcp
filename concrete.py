@@ -6,7 +6,7 @@ import math
 from typing import Any, Dict, Optional
 
 from errors import TeklaAPIError
-from model_objects import all_or_nothing, find, find_all, insert, net_list
+from model_objects import all_or_nothing, find, find_all, insert, net_list, numbers
 from model_objects import guid as _guid
 from model_objects import point as _point
 
@@ -118,8 +118,12 @@ def create_reinforcement(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
 def _inside(tekla, rebar, father, kind: str) -> bool:
     """Whether the box round the bars is within the box round the part."""
     part = father.GetSolid()
+    if part is None or part.MinimumPoint is None or part.MaximumPoint is None:
+        return False
     bars = tekla._read_all(rebar.GetReinforcements()) if kind == "rebar_set" else [rebar]
     for solid in (bar.GetSolid() for bar in bars):
+        if solid is None or solid.MinimumPoint is None or solid.MaximumPoint is None:
+            return False
         for axis in "XYZ":
             if (getattr(solid.MinimumPoint, axis) < getattr(part.MinimumPoint, axis) - 1
                     or getattr(solid.MaximumPoint, axis) > getattr(part.MaximumPoint, axis) + 1):
@@ -218,28 +222,44 @@ def _rebar_group(tsm, tsg, father, args: Dict[str, Any]):
 
 def _rebar_mesh(tsm, tsg, father, args: Dict[str, Any]):
     points = args.get("polygon")
+    if not isinstance(points, list) or len(points) < 3:
+        raise ValueError("polygon must contain at least 3 [x, y, z] points.")
+    parsed = [numbers(p, "polygon") for p in points]
     mesh = tsm.RebarMesh()
     # Tekla refuses a mesh without a name, an offset, a width or a length
     offsets = args.get("on_plane_offsets") or [25.0]
     _apply_common_rebar_props(mesh, father, {**args, "on_plane_offsets": offsets})
     mesh.MeshType = tsm.RebarMesh.RebarMeshTypeEnum.POLYGON_MESH
-    mesh.Polygon = _polygon(tsm, tsg, points, "polygon")
-    if len(points) < 3:
-        raise ValueError("polygon must contain at least 3 [x, y, z] points.")
+    mesh.Polygon = _polygon(tsm, tsg, parsed, "polygon")
     # The bars along the mesh run from the first point to the second
-    mesh.StartPoint = _point(tsg, points[0], "polygon")
-    mesh.EndPoint = _point(tsg, points[1], "polygon")
-    mesh.Length = math.dist(points[0], points[1])
-    mesh.Width = math.dist(points[1], points[2])
+    mesh.StartPoint = _point(tsg, parsed[0], "polygon")
+    mesh.EndPoint = _point(tsg, parsed[1], "polygon")
+    mesh.Length = math.dist(parsed[0], parsed[1])
+    mesh.Width = math.dist(parsed[1], parsed[2])
     mesh.CatalogName = str(args.get("catalog_name") or "MESH")
     mesh.LongitudinalSize = str(args.get("longitudinal_size") or args["size"])
     mesh.CrossSize = str(args.get("cross_size") or args["size"])
+    long_dists, cross_dists = (
+        [float(d) for d in (args.get(name) or [args.get("spacing", 200.0)])]
+        for name in ("longitudinal_distances", "cross_distances"))
+    if min(long_dists + cross_dists) <= 0:
+        raise ValueError("Mesh spacings must be more than 0.")
+    method_enum = tsm.RebarMesh.RebarMeshSpacingMethodEnum
     mesh.LongitudinalSpacingMethod = (
-        tsm.RebarMesh.RebarMeshSpacingMethodEnum.SPACING_TYPE_SAME_DISTANCE)
-    for name, distances in (("longitudinal_distances", mesh.LongitudinalDistances),
-                            ("cross_distances", mesh.CrossDistances)):
-        for distance in args.get(name) or [args.get("spacing", 200.0)]:
-            distances.Add(float(distance))
+        method_enum.SPACING_TYPE_MULTIPLE_VARYING_DISTANCES
+        if len(long_dists) > 1 or len(cross_dists) > 1
+        else method_enum.SPACING_TYPE_SAME_DISTANCE
+    )
+    varying = len(long_dists) > 1 or len(cross_dists) > 1
+    # The method holds for both ways, and with varying distances Tekla lays each one
+    # once. So repeat a single distance; Tekla drops what falls past the edge.
+    reach = max(math.dist(a, b) for a in parsed for b in parsed)
+    for distances, wanted in ((long_dists, mesh.LongitudinalDistances),
+                              (cross_dists, mesh.CrossDistances)):
+        if varying and len(distances) == 1:
+            distances = distances * math.ceil(reach / distances[0])
+        for distance in distances:
+            wanted.Add(distance)
     return mesh
 
 
@@ -329,10 +349,10 @@ def list_reinforcement(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
     candidates = []
     if selected_only:
         for obj in tekla.get_selected_objects():
-            if hasattr(obj, "GetReinforcements"):
-                candidates.extend(tekla._read_all(obj.GetReinforcements()))
-            else:
+            if _rebar_kind_name(obj, tsm) is not None:
                 candidates.append(obj)
+            elif hasattr(obj, "GetReinforcements"):
+                candidates.extend(tekla._read_all(obj.GetReinforcements()))
     else:
         enum = tsm.ModelObject.ModelObjectEnum
         selector = tekla.model.GetModelObjectSelector()
@@ -341,23 +361,45 @@ def list_reinforcement(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
             if found is not None:
                 candidates.extend(tekla._read_all(found))
 
+    # Tekla lists the bars of a set as single bars as well; they belong to the set's row
+    bars_of = {_guid(obj): tekla._read_all(obj.GetReinforcements())
+               for obj in candidates if _rebar_kind_name(obj, tsm) == "rebar_set"}
+    seen = {_guid(bar) for bars in bars_of.values() for bar in bars}
     rows = []
     for obj in candidates:
         k = _rebar_kind_name(obj, tsm)
         if k is None:
             continue
+        obj_guid = _guid(obj)
+        if obj_guid in seen:
+            continue
+        seen.add(obj_guid)
         if kind_filter and k != kind_filter:
             continue
         father = getattr(obj, "Father", None) or getattr(obj, "FatherPart", None)
-        weight = tekla._report(obj, "WEIGHT", 0.0)
-        count = obj.GetNumberOfRebars() if hasattr(obj, "GetNumberOfRebars") else None
+        if k == "rebar_set":    # it has no weight of its own
+            bars = bars_of[obj_guid]
+            count = sum(bar.GetNumberOfRebars() for bar in bars)
+            weight = sum(tekla._report(bar, "WEIGHT", 0.0) or 0.0 for bar in bars)
+        else:
+            weight = tekla._report(obj, "WEIGHT", 0.0)
+            count = obj.GetNumberOfRebars() if hasattr(obj, "GetNumberOfRebars") else None
         props = getattr(obj, "RebarProperties", None)
+        if k == "rebar_mesh":
+            l_size = getattr(obj, "LongitudinalSize", None)
+            c_size = getattr(obj, "CrossSize", None)
+            if l_size and c_size:
+                size = f"{l_size}/{c_size}"
+            else:
+                size = l_size or c_size or None
+        else:
+            size = getattr(props, "Size", None) if props else getattr(obj, "Size", None)
         rows.append({
-            "guid": _guid(obj),
+            "guid": obj_guid,
             "kind": k,
             "name": getattr(props, "Name", None) if props else getattr(obj, "Name", None),
             "grade": getattr(props, "Grade", None) if props else getattr(obj, "Grade", None),
-            "size": getattr(props, "Size", None) if props else getattr(obj, "Size", None),
+            "size": size,
             "class": getattr(props, "Class", None) if props else getattr(obj, "Class", None),
             "bar_count": count,
             "weight_kg": round(weight, 2) if weight is not None else None,
@@ -457,9 +499,10 @@ def manage_pours(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
 
 def _face(tsg, points):
     """One flat face through the points, as Tekla's solid geometry has it."""
+    parsed = [numbers(entry, "points") for entry in points]
     import System
     from System.Collections.Generic import Dictionary
-    corners = System.Array[tsg.Vector]([tsg.Vector(*map(float, entry)) for entry in points])
-    loop = System.Array[System.Int32](list(range(len(points))))
+    corners = System.Array[tsg.Vector]([tsg.Vector(*entry) for entry in parsed])
+    loop = System.Array[System.Int32](list(range(len(parsed))))
     holes = Dictionary[System.Int32, System.Array[System.Array[System.Int32]]]()
     return tsg.FacetedBrep(corners, System.Array[System.Array[System.Int32]]([loop]), holes)

@@ -20,7 +20,7 @@ MIN_KEY_LENGTH = 32
 
 # Arguments that name a saved Tekla setting. A path here would make this PC
 # open a file the caller picked, so over HTTP only plain names are accepted.
-SETTING_NAMES = ("attributes", "attributes_file", "filter_name", "nc_settings")
+SETTING_NAMES = ("attributes", "attributes_file", "filter_name", "nc_settings", "symbol_file")
 
 
 def check_remote_arguments(arguments: dict) -> None:

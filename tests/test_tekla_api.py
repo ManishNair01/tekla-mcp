@@ -25,7 +25,8 @@ from model_objects import net_list  # noqa: E402
 
 ROOT = Path(__file__).parent.parent
 MODULES = ("detailing", "concrete", "workspace", "drawing_ops", "fabrication_exports",
-           "project_planning", "collaboration", "analysis", "model_objects")
+           "project_planning", "collaboration", "analysis", "model_objects",
+           "cad_placing", "curved_beams")
 SHORT = {"tsm": "TSM", "tsg": "TSG", "tsd": "TSD", "tsa": "TSA"}
 LINE = [[0, 0, 0], [1000, 0, 0]]
 FACE = LINE + [[1000, 1000, 0]]
@@ -93,6 +94,7 @@ def _tables(tekla):
     model = tekla.TSM
     return [
         (model.BaseWeld.WeldTypeEnum, detailing.WELD_TYPES),
+        (model.BaseWeld.WeldIntermittentTypeEnum, detailing.INTERMITTENT_TYPES),
         (model.BoltGroup.BoltHoleTypeEnum, detailing.HOLE_TYPES),
         (model.Chamfer.ChamferTypeEnum, detailing.CHAMFER_TYPES),
         (model.Position.RotationEnum, {name: name.upper() for name in detailing.ROTATIONS}),
@@ -153,3 +155,46 @@ def test_task_can_be_described(tekla):
 
 def test_marks_go_to_tekla_as_a_typed_list(tekla):
     assert net_list(tekla.TSD.MarkBase, []).Count == 0
+
+
+def test_drawing_arc_takes_a_radius(tekla):
+    import clr
+    ctors = [tuple(param.ParameterType.Name for param in ctor.GetParameters())
+             for ctor in clr.GetClrType(tekla.TSD.Arc).GetConstructors()]
+    assert ("ViewBase", "Point", "Point", "Double", "ArcAttributes") in ctors
+
+
+FILTER = """TITLE_OBJECT_GROUP
+{{
+    Version= 1.05
+    Count= {count}
+{section}    }}
+"""
+SECTION = """    SECTION_OBJECT_GROUP
+    {{
+        0
+        1
+        co_part
+        proNAME
+        albl_Name
+        ==
+        albl_Equals
+        {value}
+        0
+        Empty
+        }}
+"""
+
+
+@pytest.mark.parametrize("value, problem", [
+    ("BEAM", None),
+    ('"FLOOR SLAB" "BRICK WALL"', "badly written"),
+    (None, "no conditions"),
+])
+def test_tekla_tells_a_badly_written_filter_from_a_good_one(tekla, tmp_path, value, problem):
+    path = tmp_path / "mine.SObjGrp"
+    section = SECTION.format(value=value) if value else ""
+    path.write_text(FILTER.format(count=int(bool(value)), section=section))
+
+    found = tekla._filter_problem(str(path))
+    assert problem in found if problem else found is None

@@ -4,6 +4,7 @@ Only official public Tekla Structures Open API classes are used. Every
 operation that opens a drawing verifies no drawing is already open via
 ``drawings._ready_handler`` and always closes the drawing in ``finally``, saved only if everything worked.
 """
+import math
 from typing import Any, Dict, List, Optional
 
 import drawings as dwg_mod
@@ -55,6 +56,33 @@ def _find_drawings(tekla, handler, names: List[str]):
                    for other in chosen):
             chosen.append(drawing)
     return chosen
+
+
+def _arc_for_tekla(shape: Dict[str, Any]):
+    """The start, end and signed radius that make Tekla draw an arc.
+
+    Tekla keeps no more than these of an arc, however it is made. The arc is to the left
+    going from start to end: the short one if the radius is positive, the long one if it
+    is negative. This is how Tekla 2026 prints them; GetGeometricalArc says otherwise.
+    """
+    start, end = shape["start"], shape["end"]
+    (x1, y1), (x2, y2) = (map(float, point[:2]) for point in (start, end))
+    chord = math.hypot(x2 - x1, y2 - y1)
+    if shape.get("point_on_arc") is None:
+        radius = float(shape["radius"])
+        if not 0 < chord <= 2 * abs(radius):
+            raise ValueError(f"No arc of radius {radius:g} joins {start} and {end}.")
+        return start, end, radius
+    x, y = map(float, shape["point_on_arc"][:2])
+    side = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)    # more than 0 is to the left
+    if abs(side) <= 1e-6 * max(chord, 1.0) ** 2:
+        raise ValueError(f"The arc's points {start}, {shape['point_on_arc']} and {end} "
+                         "are on one line.")
+    radius = chord * math.hypot(x - x1, y - y1) * math.hypot(x - x2, y - y2) / (2 * abs(side))
+    long_way = (x1 - x) * (x2 - x) + (y1 - y) * (y2 - y) > 0
+    if side < 0:
+        start, end = end, start
+    return start, end, -radius if long_way else radius
 
 
 def _point2d(tsg, coords, label: str = "point"):
@@ -154,10 +182,13 @@ def manage_drawings(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"{len(unnumbered)} of the {len(parts)} selected parts need "
                              "numbering first. Use run_numbering, then try again.")
         units = {}
+        created, failed = [], []
         for part in parts:
             unit = part.GetAssembly()
+            if unit is None:
+                failed.append(guid(part))
+                continue
             units.setdefault(guid(unit), unit)
-        created, failed = [], []
         for key, unit in units.items():
             drawing = tsd.CastUnitDrawing(unit.Identifier, attrs)
             if drawing.Insert():
@@ -308,6 +339,11 @@ def annotate_drawing(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
             if len(pts) < 2:
                 raise ValueError("add_straight_dimension requires at least 2 [x, y] points.")
             up_raw = args.get("up_direction", [0, 1])
+            if (not isinstance(up_raw, (list, tuple)) or len(up_raw) < 2
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                               for v in up_raw[:2])
+                    or not any(float(v) for v in up_raw[:2])):
+                raise ValueError("up_direction must be a non-zero [x, y] vector.")
             up = tsg.Vector(float(up_raw[0]), float(up_raw[1]), 0.0)
             dist = float(args.get("distance", 15.0))
             dim_set = tsd.StraightDimensionSetHandler().CreateDimensionSet(
@@ -391,7 +427,7 @@ def sketch_in_drawing(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
             elif stype == "rectangle":
                 attrs = tsd.Rectangle.RectangleAttributes()
                 _apply_color(tsd, attrs, color)
-                if "end" in shape:
+                if shape.get("end") is not None:
                     obj = tsd.Rectangle(view, _point2d(tsg, shape["start"]), _point2d(tsg, shape["end"]), attrs)
                 else:
                     obj = tsd.Rectangle(
@@ -405,17 +441,8 @@ def sketch_in_drawing(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
             elif stype == "arc":
                 attrs = tsd.Arc.ArcAttributes()
                 _apply_color(tsd, attrs, color)
-                if "point_on_arc" in shape:
-                    obj = tsd.Arc(
-                        view, _point2d(tsg, shape["start"]),
-                        _point2d(tsg, shape["end"]), _point2d(tsg, shape["point_on_arc"]),
-                        attrs
-                    )
-                else:
-                    obj = tsd.Arc(
-                        view, _point2d(tsg, shape["start"]),
-                        _point2d(tsg, shape["end"]), float(shape["radius"]), attrs
-                    )
+                first, last, radius = _arc_for_tekla(shape)
+                obj = tsd.Arc(view, _point2d(tsg, first), _point2d(tsg, last), radius, attrs)
             else:  # polygon
                 attrs = tsd.Polygon.PolygonAttributes()
                 _apply_color(tsd, attrs, color)

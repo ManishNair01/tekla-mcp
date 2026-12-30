@@ -2,6 +2,7 @@
 
 Only official public Tekla Structures Open API classes are used.
 """
+import math
 import threading
 from typing import Any, Dict, List, Optional
 
@@ -98,6 +99,8 @@ def _color(tsm_ui, rgb, alpha: float = 1.0):
         raise ValueError("rgb must be [r, g, b] with values from 0.0 to 1.0.")
     r, g, b = (float(c) for c in rgb)
     a = float(alpha)
+    if not all(0.0 <= v <= 1.0 for v in (r, g, b, a)):
+        raise ValueError("rgb and alpha values must be between 0.0 and 1.0.")
     return tsm_ui.Color(r, g, b, a)
 
 
@@ -421,9 +424,10 @@ def manage_model_workspace(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
         if _base_point(model, name) is not None:
             raise ValueError(f"There already is a base point named {name!r}.")
         bp = tekla.TSM.BasePoint(name)
+        for key, prop in (("description", "Description"), ("coordinate_system", "CoordinateSystem")):
+            if args.get(key) is not None:
+                setattr(bp, prop, str(args[key]))
         for key, prop in (
-            ("description", "Description"),
-            ("coordinate_system", "CoordinateSystem"),
             ("north_south", "NorthSouth"),
             ("east_west", "EastWest"),
             ("elevation", "Elevation"),
@@ -431,7 +435,11 @@ def manage_model_workspace(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
         ):
             if args.get(key) is not None:
                 val = args[key]
-                setattr(bp, prop, float(val) if isinstance(val, (int, float)) and prop not in ("Description", "CoordinateSystem") else str(val))
+                if isinstance(val, bool):
+                    raise ValueError(f"{key} must be a number, not a boolean.")
+                if key == "angle_to_north" and abs(float(val)) > 2 * math.pi:
+                    raise ValueError("angle_to_north is in radians, so it is at most 6.28.")
+                setattr(bp, prop, float(val))
         if args.get("location_in_model") is not None:
             loc = _point(tsg, args["location_in_model"], "location_in_model")
             bp.LocationInModelX, bp.LocationInModelY, bp.LocationInModelZ = loc.X, loc.Y, loc.Z
@@ -454,6 +462,8 @@ def manage_model_workspace(tekla, args: Dict[str, Any]) -> Dict[str, Any]:
 
     # get_model_history
     changes = tekla.TSH.ModelHistory.GetLocalChanges()
+    if changes is None:
+        return {"modified_count": 0, "deleted_count": 0}
     return {
         "modified_count": len(tekla._read_all(changes.Modified)) if changes.Modified else 0,
         "deleted_count": len(tekla._read_all(changes.Deleted)) if changes.Deleted else 0,

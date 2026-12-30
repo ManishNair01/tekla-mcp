@@ -7,3 +7,4 @@ dist/
 tests/
 test_server.py
 .mcpbignore
+AGENTS.md

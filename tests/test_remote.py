@@ -65,6 +65,8 @@ def test_needs_a_long_key_to_start(key):
     {"attributes": "../setting"},
     {"filter_name": r"folder\filter"},
     {"nc_settings": r"folder\custom"},
+    {"symbol_file": r"\\other-pc\share\xsteel"},
+    {"symbol_file": "../xsteel"},
     {"path": r"C:\models\arch.ifc"},
 ])
 def test_refuses_to_open_files_a_remote_caller_picks(arguments):
@@ -74,6 +76,7 @@ def test_refuses_to_open_files_a_remote_caller_picks(arguments):
 
 def test_allows_setting_names_and_attribute_values():
     remote.check_remote_arguments({"attributes_file": "standard"})
+    remote.check_remote_arguments({"symbol_file": "xsteel"})
     remote.check_remote_arguments({"attributes": {"comment": "a/b"}})
 
 

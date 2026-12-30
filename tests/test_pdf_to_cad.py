@@ -430,3 +430,9 @@ def test_a_text_in_an_unknown_font_keeps_its_width():
     text = {"text": "HHHH", "font": "ISOCPEUR", "stretch": 1.0, "size": 10, "length": 14.44}
     assert pdf_to_cad._width_factor(text) == pytest.approx(0.5)
     assert pdf_to_cad._width_factor({**text, "font": "ArialMT"}) == 1.0
+
+
+def test_convert_rejects_zero_scale(tmp_path):
+    source = pdf(tmp_path / "a.pdf", f"{10 * MM} {10 * MM} m {50 * MM} {10 * MM} l S")
+    with pytest.raises(ValueError, match="scale must be more than 0"):
+        pdf_to_cad.convert({"path": source, "scale": 0})

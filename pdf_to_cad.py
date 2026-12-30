@@ -1014,7 +1014,8 @@ def convert(args: Dict[str, Any], model_folder: Optional[str] = None) -> str:
     kind = str(args.get("format") or "dxf").lower()
     if kind not in FORMATS:
         raise ValueError("format must be dxf or dwg.")
-    scale = float(args.get("scale") or 1)
+    raw_scale = args.get("scale")
+    scale = 1.0 if raw_scale is None else float(raw_scale)
     drawing = read(args["path"], args.get("pages"), scale, args.get("rotate"))
     pages = drawing["pages"]
     if all(entity["pdf_layer"] == HIDDEN_LAYER for page in pages for entity in page["entities"]):
