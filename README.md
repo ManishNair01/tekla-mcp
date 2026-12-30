@@ -31,6 +31,10 @@ Another 31 tools cover the wider modelling workflow:
 
 Many of these change the model, so try them on a practice model first.
 
+### Printing drawings
+
+`print_drawings` writes PDFs true to scale, with the sheet in the middle of the smallest A size that holds it. A drawing too big for the paper asked for is shrunk, and the reply says so. Print the PDFs at 100% (actual size), not fit to page.
+
 ## How it works
 
 AI client → `server.py` (MCP Python SDK) → Tekla Open API (.NET, through pythonnet)
