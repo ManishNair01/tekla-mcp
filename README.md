@@ -119,7 +119,7 @@ args = ["run", "--directory", 'C:\path\to\tekla-mcp', "server.py"]
 agy mcp add tekla '--' uv run --directory C:\path\to\tekla-mcp server.py
 ```
 
-Only the Claude Code setup has been tried inside its app. Extension 0.1.9 has been installed in Claude Desktop; 0.1.10 has been run unpacked. The others follow each vendor's documentation.
+Only the Claude Code setup has been tried inside its app. Extension 0.1.10 has been installed in Claude Desktop. The others follow each vendor's documentation.
 
 ## Remote use
 
