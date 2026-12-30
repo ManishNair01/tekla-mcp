@@ -10,7 +10,7 @@ import re
 import time
 from contextlib import contextmanager
 from operator import attrgetter
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import clr
 import System
@@ -431,7 +431,7 @@ class Operations:
             raise TeklaAPIError(f"Could not write the numbering macro {path}: {e}")
         return name
 
-    def select_by_filter_name(self, filter_name: str) -> int:
+    def select_by_filter_name(self, filter_name: str) -> Dict[str, Any]:
         """
         Select what a saved Tekla selection filter matches.
 
@@ -441,14 +441,17 @@ class Operations:
             filter_name: Name of a saved filter, without ".SObjGrp"
 
         Returns:
-            Number of objects selected
+            How many objects were "selected", how many of the matches are "parts",
+            "all_parts" in the model, and the "problem" with the filter if it
+            matched every part and its file shows why
 
         Raises:
             ValueError: If there is no filter with that name
         """
         folders = self._settings_folders()
-        if not any(os.path.isfile(os.path.join(folder, f"{filter_name}.SObjGrp"))
-                   for folder in folders):
+        path = next((path for path in (os.path.join(folder, f"{filter_name}.SObjGrp")
+                                       for folder in folders) if os.path.isfile(path)), None)
+        if path is None:
             known = sorted({os.path.splitext(os.path.basename(path))[0]
                             for folder in folders
                             for path in glob.glob(os.path.join(
@@ -459,12 +462,40 @@ class Operations:
         try:
             selector = self.model.GetModelObjectSelector()
             matches = self._read_all(selector.GetObjectsByFilterName(filter_name))
+            result = {"selected": 0, "parts": 0, "all_parts": 0, "problem": None}
             if not matches:
-                return 0
+                return result
+            result["parts"] = sum(isinstance(item, self.TSM.Part) for item in matches)
+            result["all_parts"] = self._part_total()
             self.select_objects(matches)
-            return len(self.get_selected_objects())
+            result["selected"] = len(self.get_selected_objects())
         except Exception as e:
             raise TeklaAPIError(f"Failed to apply filter {filter_name!r}: {str(e)}")
+        if result["parts"] and result["parts"] == result["all_parts"]:
+            result["problem"] = self._filter_problem(path)
+        return result
+
+    def _part_total(self) -> int:
+        """How many parts the model has, without reading them."""
+        parts = System.Array[System.Type]([self.TSM.Part])
+        return self.model.GetModelObjectSelector().GetAllObjectsWithType(parts).GetSize()
+
+    @staticmethod
+    def _filter_problem(path: str) -> Optional[str]:
+        """Why a saved filter matches everything, as far as its file shows it.
+
+        An empty filter matches everything, and a badly written one can do so too.
+        """
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            if "SECTION_OBJECT_GROUP" not in handle.read():
+                return "it has no conditions"
+        from System.Globalization import CultureInfo
+        from Tekla.Structures.Filtering import Filter
+        try:
+            Filter(path, CultureInfo.InvariantCulture)
+        except Exception:
+            return "Tekla's filter library cannot read it, so it may be badly written"
+        return None
 
     def show_only_selected(self, unselected: str = "hidden") -> int:
         """
@@ -952,7 +983,8 @@ class Operations:
         specs = self._member_specs(members)
         grid_values = self._grid_values(grid) if grid else None
         if check_only:
-            return {"members": len(specs), "batch": None, "grid": bool(grid_values)}
+            return {"members": len(specs), "batch": None, "grid": bool(grid_values),
+                    "planned": specs}
 
         batch = batch or time.strftime("%Y%m%d-%H%M%S")
         made = []
@@ -1006,8 +1038,26 @@ class Operations:
             return profile
         return None
 
-    def _member_specs(self, members: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Check every member and use the catalog's spelling of its names."""
+    @staticmethod
+    def _straight(member: Dict[str, Any]) -> Dict[str, Any]:
+        """Check the ends of a straight member. Raises ValueError if they are no use."""
+        ends = [member.get("start"), member.get("end")]
+        if not all(isinstance(point, (list, tuple)) and len(point) == 3
+                   and all(isinstance(value, (int, float)) for value in point)
+                   for point in ends):
+            raise ValueError("start and end need three numbers each")
+        if list(ends[0]) == list(ends[1]):
+            raise ValueError("start and end are the same point")
+        return {}
+
+    def _member_specs(self, members: List[Dict[str, Any]],
+                      shape: Optional[Callable] = None) -> List[Dict[str, Any]]:
+        """
+        Check every member and use the catalog's spelling of its names.
+
+        shape checks where a member goes and returns what to add to it; without
+        it the members are straight.
+        """
         profiles, prefixes, materials = self._catalog_names()
         specs, errors = [], []
         for number, member in enumerate(members, 1):
@@ -1020,13 +1070,11 @@ class Operations:
             if material.upper() not in materials:
                 errors.append(f"{label}: unknown material {material!r}")
 
-            ends = [member.get("start"), member.get("end")]
-            if not all(isinstance(point, (list, tuple)) and len(point) == 3
-                       and all(isinstance(value, (int, float)) for value in point)
-                       for point in ends):
-                errors.append(f"{label}: start and end need three numbers each")
-            elif list(ends[0]) == list(ends[1]):
-                errors.append(f"{label}: start and end are the same point")
+            placed = {}
+            try:
+                placed = (shape or self._straight)(member)
+            except ValueError as e:
+                errors.append(f"{label}: {e}")
 
             depth = str(member.get("depth", "middle")).upper()
             plane = str(member.get("plane", "middle")).upper()
@@ -1035,7 +1083,7 @@ class Operations:
             if plane not in ("MIDDLE", "LEFT", "RIGHT"):
                 errors.append(f"{label}: plane must be middle, left or right")
 
-            specs.append({**member, "profile": found,
+            specs.append({**member, **placed, "profile": found,
                           "material": materials.get(material.upper()),
                           "depth": depth, "plane": plane})
         if errors:
@@ -1052,6 +1100,10 @@ class Operations:
             beam = self.TSM.Beam()
         beam.StartPoint = self.TSG.Point(*map(float, start))
         beam.EndPoint = self.TSG.Point(*map(float, end))
+        return self._insert_as(beam, spec, batch)
+
+    def _insert_as(self, beam, spec: Dict[str, Any], batch: str):
+        """Insert a beam with the properties of a checked member."""
         beam.Profile.ProfileString = spec["profile"]
         beam.Material.MaterialString = spec["material"]
         beam.Name = str(spec.get("name") or "STEEL")
@@ -1130,7 +1182,7 @@ class Operations:
             raise ValueError("The plate list is empty.")
         specs = self._plate_specs(plates)
         if check_only:
-            return {"plates": len(specs), "batch": None}
+            return {"plates": len(specs), "batch": None, "planned": specs}
 
         batch = batch or time.strftime("P%Y%m%d-%H%M%S")
         made = []

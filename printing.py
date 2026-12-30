@@ -154,11 +154,17 @@ def placed(path: str, sheet: Tuple[float, float]) -> Optional[Tuple[float, Box]]
     except pypdfium2.PdfiumError:
         return None
     try:
-        lines = document[0].get_objects(filter=[raw.FPDF_PAGEOBJ_PATH], max_depth=1)
-        line = next(lines, None)
-        if line is None:
+        if len(document) == 0:
             return None
-        matrix = line.get_matrix()
+        page = document[0]
+        try:
+            lines = page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH], max_depth=1)
+            line = next(lines, None)
+            if line is None:
+                return None
+            matrix = line.get_matrix()
+        finally:
+            page.close()
     finally:
         document.close()
     # The sheet is drawn downwards, in points

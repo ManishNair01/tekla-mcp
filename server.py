@@ -1,3 +1,4 @@
+import argparse
 import csv
 import math
 import os
@@ -6,17 +7,23 @@ import sys
 import clr
 from mcp.server.mcpserver.exceptions import ToolError
 
-TEKLA_BIN = r"C:\Program Files\Tekla Structures\2026.0\bin"
+# The Claude Desktop extension sets TEKLA_BIN for installs elsewhere
+TEKLA_BIN = os.environ.get("TEKLA_BIN") or r"C:\Program Files\Tekla Structures\2026.0\bin"
+if not os.path.isdir(TEKLA_BIN):
+    sys.exit(f"Tekla Structures was not found in {TEKLA_BIN}. Set TEKLA_BIN to its bin folder.")
 sys.path += [TEKLA_BIN, os.path.join(TEKLA_BIN, "Net48Runtime")]
 clr.AddReference("Tekla.Structures")
 clr.AddReference("Tekla.Structures.Model")
 clr.AddReference("Tekla.Structures.Catalogs")
 
+import connection
+import remote
 from tools import ServerWithTools
 from Tekla.Structures.Catalogs import LibraryProfileItem, MaterialItem
 from Tekla.Structures.Geometry3d import Point
 from Tekla.Structures.Model import Beam, Model, Part, TransformationPlane
 mcp = ServerWithTools("tekla", TEKLA_BIN)
+mcp.before_call = connection.check
 
 def connect() -> Model:
     """Return the open model, or tell the AI why there isn't one."""
@@ -77,6 +84,7 @@ def create_beam(
     profile: str,
     material: str = "S355JR",
     confirm: bool = False,
+    check_only: bool = False,
 ) -> dict:
     """Create a steel beam between two points [x, y, z], in millimetres.
 
@@ -96,7 +104,7 @@ def create_beam(
 
     plan = {"profile": profile, "material": material,
             "start": start, "end": end, "length_mm": round(length, 1)}
-    if not confirm:
+    if check_only or not confirm:
         return {"created": False, "preview": plan}
 
     # Tekla reads points in the current work plane, so switch to global first
@@ -144,5 +152,21 @@ def export_csv(filename: str = "parts.csv", name: str = "", profile: str = "") -
     total_weight = sum(row["weight_kg"] or 0 for row in rows)
     return {"path": path, "parts": len(rows), "total_weight_kg": round(total_weight, 2)}
 
+def main():
+    parser = argparse.ArgumentParser(description="Tekla Structures MCP server")
+    parser.add_argument("--http", action="store_true",
+                        help="serve over HTTP with an access key, instead of stdio")
+    parser.add_argument("--port", type=int, default=8000, help="port for --http")
+    parser.add_argument("--public-host", action="append", default=[],
+                        help="host name of your tunnel or proxy (may be repeated)")
+    parser.add_argument("--allow-redirect", action="append", default=[],
+                        help="another site apps may return to after sign-in (may be repeated)")
+    args = parser.parse_args()
+    if args.http:
+        remote.serve(mcp, args.port, args.public_host, args.allow_redirect)
+    else:
+        mcp.run()
+
+
 if __name__ == "__main__":
-    mcp.run()
+    main()

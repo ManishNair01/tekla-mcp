@@ -10,10 +10,23 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, Tool
 
+import analysis
+import cad_placing
+import curved_beams
+import collaboration
+import concrete
+import detailing
+import drawing_import
+import drawing_ops
 import drawings
 import exporters
+import fabrication_exports
+import pdf_to_cad
 import printing
+import project_planning
 import reports
+import workspace
+from remote import check_remote_arguments
 from tekla_model import TeklaModel
 
 NOTHING_SELECTED = "No elements selected. Please select elements first."
@@ -47,6 +60,9 @@ EXPORT_ARGUMENTS = {
     }
 }
 
+# Tools that only use Tekla for the folder to save in
+WITHOUT_TEKLA = {"export_pdf_to_cad"}
+
 DRAWING_TYPE = {"type": "string", "enum": list(drawings.KINDS)}
 
 NAMES = {"type": "string"}
@@ -77,7 +93,8 @@ TOOLS = [
           "name": NAMES, "profile": NAMES, "material": NAMES, "finish": NAMES,
           "phase": {"type": "integer", "description": "Phase number"}}),
     tool("select_elements_by_filter_name",
-         "Select the objects matched by a selection filter saved in Tekla.",
+         "Select the objects matched by a selection filter saved in Tekla. Warns if that is "
+         "every part in the model, as it is with an empty or badly written filter.",
          {"filter_name": {"type": "string", "description": "The saved filter's name"}},
          required=["filter_name"]),
     tool("select_elements_by_guid", "Select objects by their GUIDs.",
@@ -124,11 +141,91 @@ TOOLS = [
          {"include_custom_properties": {"type": "boolean", "default": False,
                                         "description": "Add user-defined attributes"}}),
     Tool(
+        name="read_drawing_geometry",
+        description="Read a DWG or DXF drawing (changes nothing). Returns JSON: entity counts "
+                   "per layer, the plan views found, and lines, polylines, circles, arcs, block "
+                   "inserts, texts and dimensions in millimetres. Narrow the list with layers, "
+                   "types and window; page through it with limit and offset. Call it "
+                       "before import_drawing_to_grid: suggested_layer_map says which "
+                       "layers hold members, flanges and marks.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Full path of the .dwg or .dxf file"},
+                "layers": {"type": "array", "items": {"type": "string"}},
+                "types": {"type": "array", "items": {"type": "string", "enum": [
+                    "line", "polyline", "circle", "arc", "insert", "text", "dimension",
+                    "point"]}},
+                "window": {"type": "array", "items": {"type": "number"},
+                           "description": "[x1, y1, x2, y2] in drawing millimetres"},
+                "origin": {"type": "array", "items": {"type": "number"},
+                           "description": "[x, y] in the drawing to report as 0, 0"},
+                "units": {"type": "string", "enum": ["mm", "cm", "m", "inch", "foot"],
+                          "description": "One drawing unit, if the file does not say"},
+                "limit": {"type": "integer", "default": 200},
+                "offset": {"type": "integer", "default": 0},
+                "output_file": {"type": "string",
+                                "description": "Also write every matching entity to this .json"}
+            },
+            "required": ["path"]
+        }
+    ),
+    Tool(
+        name="import_drawing_to_grid",
+        description="Turn the plan views of a DWG or DXF into grid lines and a member list. "
+                   "Plan views are found by titles such as 'PLAN AT: +8000 LEVEL' and placed by "
+                   "their grid bubbles. Take layer_map from read_drawing_geometry's "
+                       "suggested_layer_map. By default it only checks and reports: the model is not "
+                   "changed, and the planned parts are written to the model's DrawingImport "
+                   "folder. It reports marks with no profile rather than guessing one. Set "
+                   "check_only false ONLY after the user has seen the preview and confirmed; "
+                   "then nothing is created unless every member is right.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Full path of the .dwg or .dxf file"},
+                "layer_map": {
+                    "type": "object",
+                    "description": "Layer name to role: 'members' (two web lines per member), "
+                                   "'centerlines' (one line each), 'flanges', 'marks' (member "
+                                   "mark texts), 'ignore'; or to {profile, material, class} for "
+                                   "a layer whose every line is that member"
+                },
+                "marks": {"type": "object",
+                          "description": "Mark to {profile, material, class, rotation}, e.g. "
+                                         "{'BS1': {'profile': 'ISMB200', 'material': 'E250'}}"},
+                "marks_file": {"type": "string",
+                               "description": "The same as marks, from a JSON file, such as the "
+                                              "marks.json a check writes"},
+                "material": {"type": "string", "description": "For marks without their own"},
+                "levels": {"type": "array", "items": {"type": "number"},
+                           "description": "Only these levels, in mm"},
+                "base_level": {"type": "number",
+                               "description": "Where the lowest columns start, in mm"},
+                "skip_views": {"type": "array", "items": {"type": "integer"},
+                               "description": "Ids of views to leave out, as reported"},
+                "views": {"type": "array", "items": {"type": "object"},
+                          "description": "Instead of finding them by title: {level, window}"},
+                "origin": {"type": "array", "items": {"type": "number"},
+                           "description": "Model [x, y, z] of the first grid intersection"},
+                "units": {"type": "string", "enum": ["mm", "cm", "m", "inch", "foot"]},
+                "snap": {"type": "number", "default": 400,
+                         "description": "How far a member end may run on to its support, mm"},
+                "replace_grid": {"type": "boolean", "default": False,
+                                 "description": "Delete the model's other grids"},
+                "check_only": {"type": "boolean", "default": True,
+                               "description": "false creates the grid and members"}
+            },
+            "required": ["path", "layer_map"]
+        }
+    ),
+    Tool(
         name="create_steel_members",
         description="CHANGES THE MODEL. Create beams and columns, and optionally a grid, from "
                    "a list, such as one read from a drawing. The whole list is checked first "
                    "and nothing is created if any entry is wrong. Coordinates are model "
-                   "millimetres. For a level given as top of steel, set depth to 'behind'.",
+                   "millimetres. For a level given as top of steel, set depth to 'behind'. "
+                   "These are straight: use create_curved_beams for bends and curves.",
         inputSchema={
             "type": "object",
             "properties": {
@@ -173,6 +270,50 @@ TOOLS = [
             }
         }
     ),
+    tool("create_curved_beams",
+         "CHANGES THE MODEL. Create curved beams, pipe bends and whole pipe runs with their "
+         "bends, each as one part instead of short straight pieces. Give each one either "
+         "start, through and end for a single arc, or points and radius for straight legs "
+         "with a bend at every corner. The radius is to the line through the points, which "
+         "is the centre line unless depth or plane is set. The whole list is checked first "
+         "and nothing is created if any entry is wrong. Coordinates are model millimetres.",
+         {"members": {
+             "type": "array",
+             "items": {
+                 "type": "object",
+                 "properties": {
+                     "profile": {"type": "string",
+                                 "description": "Such as PD457*9.5 for a pipe"},
+                     "material": {"type": "string"},
+                     "start": {"type": "array", "items": {"type": "number"},
+                               "description": "One arc: [x, y, z]"},
+                     "through": {"type": "array", "items": {"type": "number"},
+                                 "description": "One arc: any point on it between the ends"},
+                     "end": {"type": "array", "items": {"type": "number"},
+                             "description": "One arc: [x, y, z]"},
+                     "points": {"type": "array",
+                                "items": {"type": "array", "items": {"type": "number"}},
+                                "description": "Legs with bends: the first end, each corner "
+                                               "where the straight lines meet, the last end"},
+                     "radius": {"description": "Legs with bends: a number, or a list with one "
+                                               "for each corner; 0 leaves a corner sharp",
+                                "anyOf": [{"type": "number"},
+                                          {"type": "array", "items": {"type": "number"}}]},
+                     "name": {"type": "string"},
+                     "class": {"type": "string"},
+                     "depth": {"type": "string", "enum": ["middle", "front", "behind"]},
+                     "plane": {"type": "string", "enum": ["middle", "left", "right"]},
+                     "rotation": {"type": "number", "description": "Degrees"}},
+                 "required": ["profile"]}},
+          "members_file": {"type": "string",
+                           "description": "JSON file with 'members' and optionally 'material', "
+                                          "instead of passing them here"},
+          "material": {"type": "string", "description": "For members without their own"},
+          "check_only": {"type": "boolean", "default": False,
+                         "description": "Check the list without changing the model"},
+          "remove_batch": {"type": "string",
+                           "description": "Instead of creating, delete the members of this "
+                                          "batch"}}),
     Tool(
         name="create_plates",
         description="CHANGES THE MODEL. Create contour plates and concrete slabs from a list "
@@ -346,6 +487,12 @@ TOOLS = [
                     "description": "General arrangement only: 50 means 1:50; leave out to "
                                    "fit the model"
                 },
+                "sheet_size": {
+                    "type": "string",
+                    "enum": list(drawings.SHEET_SIZES),
+                    "description": "General arrangement only: the sheet, landscape; leave "
+                                   "out for the size in the drawing properties"
+                },
                 "selected_only": {
                     "type": "boolean",
                     "description": "General arrangement only: cover the selected parts",
@@ -353,6 +500,33 @@ TOOLS = [
                 }
             },
             "required": ["drawing_type"]
+        }
+    ),
+    Tool(
+        name="add_report_to_drawing",
+        description="CHANGES A DRAWING. Draw a report as a table on a drawing sheet, such "
+                   "as the material summary on a general arrangement, and save the drawing. "
+                   "Replaces the table it drew before from the same report. No drawing may "
+                   "be open in Tekla.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "drawing": {
+                    "type": "string",
+                    "description": "Mark, name or label from list_drawings; leave out for "
+                                   "the only general arrangement"
+                },
+                "report": {
+                    "type": "string",
+                    "description": "Report template in the model folder that writes an HTML "
+                                   "table (.xls.rpt); leave out for the material summary"
+                },
+                "corner": {
+                    "type": "string",
+                    "enum": list(drawings.CORNERS),
+                    "default": "top_right"
+                }
+            }
         }
     ),
     Tool(
@@ -477,6 +651,455 @@ TOOLS = [
             }
         }
     ),
+    tool("place_cad_file",
+         "CHANGES THE MODEL OR A DRAWING. Place a DWG or DXF file as a background: in the "
+         "model as a reference model, or in a view of a drawing at the view's scale. The "
+         "file's 0,0 goes to the point x, y, z of the model, so a file whose origin is on "
+         "the grid lines up with it. For a drawing, no drawing may be open in Tekla, and "
+         "the file must be DXF or a simple DWG.",
+         {"path": {"type": "string", "description": "Full path of the .dxf or .dwg file"},
+          "target": {"type": "string", "enum": ["model", "drawing"]},
+          "x": {"type": "number", "default": 0, "description": "Model millimetres"},
+          "y": {"type": "number", "default": 0},
+          "z": {"type": "number", "default": 0},
+          "scale": {"type": "number", "default": 1,
+                    "description": "Millimetres for each unit in the file: 1 if it is drawn in "
+                                   "millimetres, 1000 for metres. Not the drawing's scale"},
+          "drawing": {"type": "string",
+                      "description": "Drawing only: its mark, name or label from "
+                                     "list_drawings; can be left out if the model has one "
+                                     "general arrangement"},
+          "view": {"type": "string",
+                   "description": "Drawing only: the view's name, such as PLAN; can be left out "
+                                  "if there is one plan view"},
+          "center_on_sheet": {"type": "boolean", "default": False,
+                              "description": "Drawing only: move the view so that the file is "
+                                             "in the middle of the sheet"},
+          "replace": {"type": "boolean", "default": False,
+                      "description": "Take out the same file where it was placed before"}},
+         required=["path", "target"]),
+    tool("remove_cad_file",
+         "CHANGES THE MODEL OR A DRAWING. Take out a DWG or DXF that was placed as a "
+         "background: a reference model in the model (of any file type), or the file in the "
+         "views of a drawing. Without confirm it only lists what it would take out; without "
+         "file it lists everything there. The file itself stays on disk. For a drawing, no "
+         "drawing may be open in Tekla.",
+         {"target": {"type": "string", "enum": ["model", "drawing"]},
+          "file": {"type": "string",
+                   "description": "The placed file's name, such as Plan.dxf, or its full path"},
+          "drawing": {"type": "string",
+                      "description": "Drawing only: its mark, name or label from "
+                                     "list_drawings; can be left out if the model has one "
+                                     "general arrangement"},
+          "view": {"type": "string",
+                   "description": "Drawing only: the view's name; every view if left out"},
+          "confirm": {"type": "boolean", "default": False,
+                      "description": "Set to true to take it out"}},
+         required=["target"]),
+    tool("export_pdf_to_cad",
+         "Convert a PDF drawing to a DXF or DWG file (does not change the model). Lines, "
+         "arcs, circles, fills and texts become CAD entities on layers named after their "
+         "colour and line width; pictures and scans cannot be converted. Saved in the model "
+         "folder's Exports folder, or beside the PDF if no model is open. Sizes are paper "
+         "millimetres unless scale is given; the reply lists the scales written on the "
+         "sheet. The result can be read with read_drawing_geometry.",
+         {"path": {"type": "string", "description": "Full path of the .pdf file"},
+          "format": {"type": "string", "enum": list(pdf_to_cad.FORMATS), "default": "dxf"},
+          "scale": {"type": "number", "default": 1,
+                    "description": "Drawing scale, to get real sizes: 50 for 1:50. Sheets "
+                                   "are often printed a little off scale, so check a known "
+                                   "dimension and correct this, such as 48.36"},
+          "pages": {"type": "array", "items": {"type": "integer"},
+                    "description": "Page numbers from 1. All pages if left out; needed for "
+                                   f"a PDF of more than {pdf_to_cad.MAX_PAGES} pages."},
+          "rotate": {"type": "integer", "enum": [0, 90, 180, 270],
+                     "description": "Degrees to turn the pages anticlockwise. If left out, a "
+                                    "sheet whose lettering runs sideways is turned upright"},
+          "separate_files": {"type": "boolean", "default": False,
+                             "description": "One file per page, instead of the pages side "
+                                            "by side in one file"},
+          "file_path": {"type": "string",
+                        "description": "File name to use, inside the folder it is saved in; "
+                                       "leave out for the PDF's name"},
+          "overwrite": EXPORT_ARGUMENTS["overwrite"]},
+         ["path"]),
+    tool("create_bolts",
+         "CHANGES THE MODEL. Create a BoltArray, BoltCircle or BoltXYList joining a main "
+         "part to secondary part(s) (or bolt holes when bolt=false). Positions are model "
+         "coordinates in mm. Nothing is kept if the bolts miss a part.",
+         {"bolt_type": {"type": "string", "enum": list(detailing.BOLT_TYPES), "default": "array"},
+          "main_part_guid": {"type": "string"},
+          "secondary_part_guids": {"type": "array", "items": {"type": "string"}},
+          "first_position": {"type": "array", "items": {"type": "number"}},
+          "second_position": {"type": "array", "items": {"type": "number"},
+                              "description": "Gives the direction of dist_x"},
+          "rotation": {"type": "string", "enum": list(detailing.ROTATIONS), "default": "front",
+                       "description": "Which way the bolts point, turned about the line from "
+                                      "first_position to second_position"},
+          "bolt_size": {"type": "number", "default": 20.0},
+          "bolt_standard": {"type": "string",
+                            "description": "From the bolt catalog; see query_catalogs_and_settings"},
+          "cut_length": {"type": "number", "default": 100.0,
+           "description": "Tekla looks for the plates half this far to each side of the bolt plane"},
+          "tolerance": {"type": "number", "default": 2.0},
+          "bolt": {"type": "boolean", "default": True},
+          "site_or_workshop": {"type": "string", "enum": ["site", "workshop"], "default": "site"},
+          "hole_type": {"type": "string", "enum": list(detailing.HOLE_TYPES)},
+          "slotted_x": {"type": "number"},
+          "slotted_y": {"type": "number"},
+          "dist_x": {"type": "array", "items": {"type": "number"}},
+          "dist_y": {"type": "array", "items": {"type": "number"}},
+          "diameter": {"type": "number"},
+          "number_of_bolts": {"type": "integer"}},
+         required=["main_part_guid", "first_position", "second_position", "bolt_standard"]),
+    tool("create_welds",
+         "CHANGES THE MODEL. Create a Weld or PolygonWeld between two parts.",
+         {"main_part_guid": {"type": "string"},
+          "secondary_part_guid": {"type": "string"},
+          "size_above": {"type": "number", "default": 6.0},
+          "size_below": {"type": "number", "default": 0.0},
+          "type_above": {"type": "string", "enum": list(detailing.WELD_TYPES), "default": "fillet"},
+          "type_below": {"type": "string", "enum": list(detailing.WELD_TYPES), "default": "none"},
+          "shop_weld": {"type": "boolean", "default": True},
+          "around_weld": {"type": "boolean", "default": False},
+          "intermittent_type": {"type": "string", "enum": list(detailing.INTERMITTENT_TYPES),
+           "description": "chain if pitch_above is given, otherwise continuous"},
+          "length_above": {"type": "number"},
+          "pitch_above": {"type": "number"},
+          "polygon_points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}},
+         required=["main_part_guid", "secondary_part_guid"]),
+    tool("detail_parts",
+         "CHANGES THE MODEL. Apply fitting, cut_plane, edge_chamfer, surface_treatment, "
+         "combine, split or convert_to_item to parts. fitting and cut_plane take part_guid or "
+         "the selected parts: cut_plane removes the side that axis_x cross axis_y points to, "
+         "fitting trims the nearer end to the plane. combine "
+         "joins two beams in line and removes the second. split takes a point for beams or, "
+         "for plates, a polygon around the piece to split off. surface_treatment points lie on "
+         "a face of the part. convert_to_item also adds a shape to the shape catalog.",
+         {"operation": {"type": "string", "enum": list(detailing.DETAIL_OPERATIONS)},
+          "part_guid": {"type": "string"},
+          "part1_guid": {"type": "string"},
+          "part2_guid": {"type": "string"},
+          "origin": {"type": "array", "items": {"type": "number"}},
+          "axis_x": {"type": "array", "items": {"type": "number"}},
+          "axis_y": {"type": "array", "items": {"type": "number"}},
+          "first_end": {"type": "array", "items": {"type": "number"}},
+          "second_end": {"type": "array", "items": {"type": "number"}},
+          "chamfer_x": {"type": "number", "default": 10.0},
+          "chamfer_y": {"type": "number", "default": 10.0},
+          "chamfer_type": {"type": "string", "enum": list(detailing.CHAMFER_TYPES), "default": "line"},
+          "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "point": {"type": "array", "items": {"type": "number"}},
+          "polygon": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "name": {"type": "string"},
+          "material": {"type": "string"},
+          "thickness": {"type": "number"},
+          "type_name": {"type": "string"},
+          "class": {"type": "string"}},
+         required=["operation"]),
+    tool("create_advanced_parts",
+         "CHANGES THE MODEL. Create spiral_beam, bent_plate, lofted_plate, brep_item or "
+         "construction objects (line, plane, circle, arc, point). bent_plate joins two plates "
+         "into one. For beams along a curve or with bends use create_curved_beams.",
+         {"kind": {"type": "string", "enum": list(detailing.ADVANCED_PART_KINDS)},
+          "points": {"type": "array"},
+          "point": {"type": "array", "items": {"type": "number"}},
+          "start_point": {"type": "array", "items": {"type": "number"}},
+          "end_point": {"type": "array", "items": {"type": "number"}},
+          "axis_base_point": {"type": "array", "items": {"type": "number"}},
+          "axis_up_point": {"type": "array", "items": {"type": "number"}},
+          "origin": {"type": "array", "items": {"type": "number"}},
+          "axis_x": {"type": "array", "items": {"type": "number"}},
+          "axis_y": {"type": "array", "items": {"type": "number"}},
+          "total_rise": {"type": "number"},
+          "rotation_angle": {"type": "number"},
+          "twist_start": {"type": "number"},
+          "twist_end": {"type": "number"},
+          "part1_guid": {"type": "string"},
+          "part2_guid": {"type": "string"},
+          "radius": {"type": "number"},
+          "curves": {"type": "array"},
+          "profile": {"type": "string"},
+          "shape_name": {"type": "string"},
+          "thickness": {"type": "number"},
+          "material": {"type": "string"},
+          "name": {"type": "string"},
+          "class": {"type": "string"},
+          "is_magnetic": {"type": "boolean", "default": False},
+          "extension": {"type": "number"}},
+         required=["kind"]),
+    tool("manage_assemblies",
+         "CHANGES THE MODEL (except inspect). Inspect or modify assemblies and cast units "
+         "(add/remove parts, set main part, add sub-assemblies, set cast_unit_type).",
+         {"action": {"type": "string", "enum": list(detailing.ASSEMBLY_ACTIONS)},
+          "part_guid": {"type": "string"},
+          "target_guids": {"type": "array", "items": {"type": "string"}},
+          "cast_unit_type": {"type": "string", "enum": ["precast", "cast_in_place"]}},
+         required=["action"]),
+    tool("create_reinforcement",
+         "CHANGES THE MODEL. Create a single_bar, rebar_group, rebar_mesh, rebar_strand, "
+         "rebar_splice or rebar_set in a concrete part. Nothing is kept if Tekla cannot "
+         "build the bars.",
+         {"kind": {"type": "string", "enum": list(concrete.REBAR_KINDS)},
+          "father_guid": {"type": "string"},
+          "grade": {"type": "string", "description": "From the rebar catalog, such as Fe500. "
+                    "Not needed with catalog_name"},
+          "size": {"type": "string", "default": "12"},
+          "name": {"type": "string"},
+          "class": {"type": "integer", "default": 3},
+          "from_plane_offset": {"type": "number"},
+          "on_plane_offsets": {"type": "array", "items": {"type": "number"}},
+          "radius_values": {"type": "array", "items": {"type": "number"},
+                            "description": "Bending radius; from the catalog if left out"},
+          "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "polygon": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "polygons": {"type": "array"},
+          "start_point": {"type": "array", "items": {"type": "number"}},
+          "end_point": {"type": "array", "items": {"type": "number"}},
+          "spacings": {"type": "array", "items": {"type": "number"}},
+          "spacing": {"type": "number", "default": 200.0},
+          "spacing_type": {"type": "string", "enum": list(concrete.SPACING_TYPES)},
+          "stirrup_type": {"type": "string", "enum": list(concrete.STIRRUP_TYPES)},
+          "catalog_name": {"type": "string", "description": "A mesh from the mesh catalog"},
+          "longitudinal_size": {"type": "string"},
+          "cross_size": {"type": "string"},
+          "longitudinal_distances": {"type": "array", "items": {"type": "number"},
+           "description": "Mesh only, mm. One distance fills the mesh; several are laid once each, in order"},
+          "cross_distances": {"type": "array", "items": {"type": "number"},
+           "description": "Mesh only, mm. Same as longitudinal_distances, for the bars across"},
+          "patterns": {"type": "array", "items": {"type": "array", "items": {"type": "number"}},
+                       "description": "Where the strands are in the cross-section"},
+          "pull_per_strand": {"type": "number"},
+          "rebar_group1_guid": {"type": "string"},
+          "rebar_group2_guid": {"type": "string"},
+          "lap_length": {"type": "number"},
+          "clearance": {"type": "number"},
+          "leg_faces": {"type": "array"},
+          "guideline_points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}},
+         required=["kind"]),
+    tool("list_reinforcement",
+         "List reinforcement objects (single bars, groups, meshes, strands, rebar sets) in "
+         "the model or attached to selected parts.",
+         {"selected_only": {"type": "boolean", "default": False},
+          "kind": {"type": "string", "enum": list(concrete.LIST_REBAR_KINDS)},
+          "limit": {"type": "integer", "default": 100}}),
+    tool("manage_pours",
+         "CHANGES THE MODEL (except status and lists). Check pour management status, list "
+         "pours/pour units/pour breaks, create pour breaks, calculate pour units or "
+         "add/remove objects from pour units.",
+         {"action": {"type": "string", "enum": list(concrete.POUR_ACTIONS)},
+          "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "pour_unit_guid": {"type": "string"},
+          "object_guids": {"type": "array", "items": {"type": "string"}}},
+         required=["action"]),
+    tool("run_clash_check",
+         "Run Tekla's clash checker on the currently selected objects (select at least 2) "
+         "and return detected clashes.",
+         {"timeout_seconds": {"type": "number", "default": 30.0},
+          "limit": {"type": "integer", "default": 100}}),
+    tool("manage_visualization",
+         "Control temporary colors, transparency, visibility, view list/representation, "
+         "clip planes and temporary graphics.",
+         {"action": {"type": "string", "enum": list(workspace.VIS_ACTIONS)},
+          "rgb": {"type": "array", "items": {"type": "number"}},
+          "alpha": {"type": "number", "default": 1.0},
+          "whole_model": {"type": "boolean", "default": False},
+          "selected_only": {"type": "boolean", "default": False},
+          "transparency": {"type": "string", "enum": list(workspace.TRANSPARENCY_MODES)},
+          "view_name": {"type": "string"},
+          "representation": {"type": "string"},
+          "location": {"type": "array", "items": {"type": "number"}},
+          "up_vector": {"type": "array", "items": {"type": "number"}},
+          "graphics_type": {"type": "string", "enum": ["line", "polyline", "text"]},
+          "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "text": {"type": "string"},
+          "width": {"type": "integer", "default": 2},
+          "graphics_ids": {"type": "array", "items": {"type": "integer"}}},
+         required=["action"]),
+    tool("manage_model_workspace",
+         "CHANGES THE MODEL (except get_ and list_ actions). Read or update ProjectInfo, "
+         "save the model (confirm=true), get/set/reset the work plane, manage base points or "
+         "inspect model modification history.",
+         {"action": {"type": "string", "enum": list(workspace.WORKSPACE_ACTIONS)},
+          "fields": {"type": "object", "additionalProperties": True},
+          "comment": {"type": "string"},
+          "user": {"type": "string"},
+          "origin": {"type": "array", "items": {"type": "number"}},
+          "axis_x": {"type": "array", "items": {"type": "number"}},
+          "axis_y": {"type": "array", "items": {"type": "number"}},
+          "name": {"type": "string"},
+          "description": {"type": "string"},
+          "coordinate_system": {"type": "string"},
+          "north_south": {"type": "number"},
+          "east_west": {"type": "number"},
+          "elevation": {"type": "number"},
+          "angle_to_north": {"type": "number", "description": "In radians, as Tekla keeps it"},
+          "location_in_model": {"type": "array", "items": {"type": "number"}},
+          "confirm": {"type": "boolean", "default": False}},
+         required=["action"]),
+    tool("query_catalogs_and_settings",
+         "Query Tekla catalogs (profiles, materials, bolts, rebars, meshes, shapes, "
+         "components, finishes, printers, user_properties), advanced options or Tekla info.",
+         {"catalog": {"type": "string", "enum": list(workspace.CATALOG_KINDS)},
+          "search": {"type": "string"},
+          "limit": {"type": "integer", "default": 50},
+          "option_name": {"type": "string"}},
+         required=["catalog"]),
+    tool("manage_drawings",
+         "CHANGES DRAWINGS. Update, lock/unlock, freeze/unfreeze, mark ready for issue, "
+         "issue/unissue, rename, delete (requires confirm=true) or create cast-unit "
+         "drawings from the selection.",
+         {"action": {"type": "string", "enum": list(drawing_ops.MANAGE_ACTIONS)},
+          "drawings": {"type": "array", "items": {"type": "string"}},
+          "name": {"type": "string"},
+          "title1": {"type": "string"},
+          "title2": {"type": "string"},
+          "title3": {"type": "string"},
+          "attributes": {"type": "string", "default": "standard"},
+          "confirm": {"type": "boolean", "default": False}},
+         required=["action"]),
+    tool("annotate_drawing",
+         "CHANGES A DRAWING (except list_views). List views, add text, symbols, clouds, "
+         "level marks, straight dimensions or part marks, or merge/split marks. Points are in "
+         "the coordinates of the view, or of the sheet if no view is given. No drawing may be "
+         "open in Tekla.",
+         {"action": {"type": "string", "enum": list(drawing_ops.ANNOTATE_ACTIONS)},
+          "drawing": {"type": "string"},
+          "view": {"type": "string", "description": "Name, or the number list_views shows"},
+          "point": {"type": "array", "items": {"type": "number"}},
+          "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "text": {"type": "string"},
+          "text_height": {"type": "number"},
+          "color": {"type": "string"},
+          "symbol_file": {"type": "string", "default": "xsteel"},
+          "symbol_index": {"type": "integer", "default": 0},
+          "insertion_point": {"type": "array", "items": {"type": "number"}},
+          "base_point": {"type": "array", "items": {"type": "number"}},
+          "up_direction": {"type": "array", "items": {"type": "number"}},
+          "distance": {"type": "number", "default": 15.0},
+          "part_guids": {"type": "array", "items": {"type": "string"}}},
+         required=["action"]),
+    tool("sketch_in_drawing",
+         "CHANGES A DRAWING. Insert 2D sketch objects (line, polyline, rectangle, circle, "
+         "arc, polygon) into a drawing view or sheet, in its own coordinates. No drawing may "
+         "be open in Tekla.",
+         {"drawing": {"type": "string"},
+          "view": {"type": "string", "description": "Name, or the number list_views shows"},
+          "shapes": {"type": "array", "items": {"type": "object"},
+                     "description": "Each has a type and: line start, end; polyline or "
+                                    "polygon points; rectangle start with end or width, height; "
+                                    "circle center, radius; arc start, end with point_on_arc, "
+                                    "or with radius for the short arc on the left going from "
+                                    "start to end (negative for the long one); and maybe a "
+                                    "color"}},
+         required=["shapes"]),
+    tool("export_fabrication_and_model",
+         "Export native Tekla fabrication/model formats into the model's Exports folder: "
+         "nc (DSTV), mis (DSTV/KISS/EJE/EPC/STEEL2000) or dgn. nc and mis need "
+         "numbered parts. For IFC use export_to_ifc.",
+         {"format": {"type": "string", "enum": list(fabrication_exports.FORMATS)},
+          "file_path": EXPORT_ARGUMENTS["file_path"],
+          "whole_model": EXPORT_ARGUMENTS["whole_model"],
+          "overwrite": EXPORT_ARGUMENTS["overwrite"],
+          "mis_type": {"type": "string", "enum": list(fabrication_exports.MIS_TYPES), "default": "kiss"},
+          "nc_settings": {"type": "string", "default": "DSTV",
+                          "description": "NC settings in Tekla, such as DSTV or Plate NC"},
+          "base_point_mode": {"type": "string", "enum": list(fabrication_exports.BASE_POINT_MODES),
+                              "default": "global", "description": "Only for dgn"},
+          "base_point_guid": {"type": "string", "default": ""}},
+         required=["format"]),
+    tool("manage_phases",
+         "CHANGES THE MODEL (except list). List, create, modify, assign phases to selected objects or set the current phase.",
+         {"action": {"type": "string", "enum": list(project_planning.PHASE_ACTIONS)},
+          "phase_number": {"type": "integer"},
+          "phase_name": {"type": "string"},
+          "phase_comment": {"type": "string"}},
+         required=["action"]),
+    tool("manage_tasks",
+         "CHANGES THE MODEL (except list actions). Manage Task Manager tasks, worktypes, "
+         "dependencies and selected-object assignments.",
+         {"action": {"type": "string", "enum": list(project_planning.TASK_ACTIONS)},
+          "task_guid": {"type": "string"},
+          "name": {"type": "string"},
+          "description": {"type": "string"},
+          "planned_start": {"type": "string", "description": "ISO date YYYY-MM-DD"},
+          "planned_end": {"type": "string", "description": "ISO date YYYY-MM-DD"},
+          "actual_start": {"type": "string", "description": "ISO date YYYY-MM-DD"},
+          "actual_end": {"type": "string", "description": "ISO date YYYY-MM-DD"},
+          "completeness": {"type": "integer", "minimum": 0, "maximum": 100},
+          "critical": {"type": "boolean"},
+          "secondary_task_guid": {"type": "string"},
+          "dependency_type": {"type": "string", "enum": list(project_planning.DEPENDENCY_TYPES),
+                              "default": "finish_to_start"},
+          "lag": {"type": "integer"},
+          "confirm": {"type": "boolean", "default": False}},
+         required=["action"]),
+    tool("manage_reference_models",
+         "CHANGES THE MODEL (except list and get_ actions). List, insert, modify, refresh, "
+         "delete (confirm=true), manage revisions or list children of Tekla reference models, "
+         "such as IFC files. To place or remove a DWG or DXF use place_cad_file and "
+         "remove_cad_file.",
+         {"action": {"type": "string", "enum": list(collaboration.REF_ACTIONS)},
+          "guid": {"type": "string"},
+          "path": {"type": "string", "description": "Full path of the reference model file"},
+          "position": {"type": "array", "items": {"type": "number"}},
+          "scale": {"type": "number", "default": 1.0},
+          "visibility": {"type": "boolean"},
+          "revision_id": {"type": "integer"},
+          "limit": {"type": "integer", "default": 100},
+          "confirm": {"type": "boolean", "default": False}},
+         required=["action"]),
+    tool("manage_point_clouds",
+         "CHANGES THE MODEL (except list). List, attach, detach (confirm=true) or control visibility of point clouds.",
+         {"action": {"type": "string", "enum": list(collaboration.POINT_CLOUD_ACTIONS)},
+          "guid": {"type": "string"},
+          "path": {"type": "string", "description": "Full local path of the point cloud file"},
+          "scale": {"type": "number", "default": 1.0},
+          "offset": {"type": "array", "items": {"type": "number"}},
+          "rotation_z": {"type": "number", "default": 0.0},
+          "visible": {"type": "boolean"},
+          "view_name": {"type": "string"},
+          "confirm": {"type": "boolean", "default": False}},
+         required=["action"]),
+    tool("manage_model_sharing",
+         "CHANGES A MODEL OTHER PEOPLE SHARE (except status). Tekla Model Sharing: check "
+         "status, read in, write out, create baseline, reserve or release next write-out. "
+         "All but status need confirm=true.",
+         {"action": {"type": "string", "enum": list(collaboration.SHARING_ACTIONS)},
+          "comment": {"type": "string"},
+          "code": {"type": "string"},
+          "confirm": {"type": "boolean", "default": False}},
+         required=["action"]),
+    tool("manage_loads",
+         "CHANGES THE MODEL. List, create or delete (confirm=true) load groups and point, "
+         "line, area, uniform or temperature loads.",
+         {"action": {"type": "string", "enum": list(analysis.LOAD_ACTIONS)},
+          "group_name": {"type": "string"},
+          "group_type": {"type": "string", "default": "EUROCODE_PERMANENT_LOAD"},
+          "father_guid": {"type": "string"},
+          "position": {"type": "array", "items": {"type": "number"}},
+          "position1": {"type": "array", "items": {"type": "number"}},
+          "position2": {"type": "array", "items": {"type": "number"}},
+          "position3": {"type": "array", "items": {"type": "number"}},
+          "polygon": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "force": {"type": "array", "items": {"type": "number"}},
+          "p1": {"type": "array", "items": {"type": "number"}},
+          "p2": {"type": "array", "items": {"type": "number"}},
+          "p3": {"type": "array", "items": {"type": "number"}},
+          "moment": {"type": "array", "items": {"type": "number"}},
+          "temp_change": {"type": "number"},
+          "temp_diff_top_bottom": {"type": "number"},
+          "temp_diff_side_to_side": {"type": "number"},
+          "guids": {"type": "array", "items": {"type": "string"}},
+          "confirm": {"type": "boolean", "default": False}},
+         required=["action"]),
+    tool("manage_analysis_models",
+         "CHANGES THE MODEL (except list_ and get_ actions). Inspect and update structural "
+         "analysis models, parts, nodes and load combinations.",
+         {"action": {"type": "string", "enum": list(analysis.ANALYSIS_ACTIONS)},
+          "model_name": {"type": "string"},
+          "limit": {"type": "integer", "default": 100}},
+         required=["action"])
 ]
 
 
@@ -574,28 +1197,79 @@ async def get_elements_properties(args: Dict[str, Any]) -> str:
     return json.dumps(rows, indent=1, default=str)
 
 
-async def create_steel_members(args: Dict[str, Any]) -> str:
-    """Create, check or remove members from a list."""
-    if args.get("remove_batch"):
-        count = tekla.remove_members(args["remove_batch"])
-        return f"Removed {count} member(s) of batch {args['remove_batch']}."
+async def read_drawing_geometry(args: Dict[str, Any]) -> str:
+    """The contents of a DWG or DXF, as JSON."""
+    return drawing_import.read_geometry(args)
 
+
+async def import_drawing_to_grid(args: Dict[str, Any]) -> str:
+    """Plan grid lines and members from a drawing; create them if asked."""
+    return drawing_import.import_to_grid(tekla, args)
+
+
+def _planned(specs, line) -> str:
+    """The first of the parts a check would create."""
+    shown = "".join(f"\n  {line(spec)}" for spec in specs[:50])
+    return shown + (f"\n  ...and {len(specs) - 50} more" if len(specs) > 50 else "")
+
+
+def _listed(args: Dict[str, Any]) -> Dict[str, Any]:
+    """The members, and the grid if any, given in the call or in a file."""
     data = {}
     if args.get("members_file"):
         with open(args["members_file"], encoding="utf-8") as handle:
             data = json.load(handle)
     data.update({key: args[key] for key in ("members", "grid", "material") if key in args})
     default = {"material": data["material"]} if data.get("material") else {}
-    members = [{**default, **member} for member in data.get("members", [])]
+    data["members"] = [{**default, **member} for member in data.get("members", [])]
+    return data
 
+
+async def create_steel_members(args: Dict[str, Any]) -> str:
+    """Create, check or remove members from a list."""
+    if args.get("remove_batch"):
+        count = tekla.remove_members(args["remove_batch"])
+        return f"Removed {count} member(s) of batch {args['remove_batch']}."
+
+    data = _listed(args)
     result = tekla.create_members(
-        members, data.get("grid"), check_only=args.get("check_only", False),
+        data["members"], data.get("grid"), check_only=args.get("check_only", False),
         replace_grid=args.get("replace_grid", False))
     grid = " and a grid" if result["grid"] else ""
     if result["batch"] is None:
-        return f"Checked {result['members']} member(s){grid}: all can be created."
+        return (f"Checked {result['members']} member(s){grid}: all can be created."
+                + _planned(result.get("planned", []), lambda s: (
+                    f"{s.get('name') or 'STEEL'}: {s['profile']} {s['material']} "
+                    f"{list(s['start'])} -> {list(s['end'])}")))
     return (f"Created {result['members']} member(s){grid}. Batch: {result['batch']} "
             "(pass it as remove_batch to delete the members).")
+
+
+def _curve(spec: Dict[str, Any]) -> str:
+    """One curved beam of a checked list."""
+    radii = ", ".join(dict.fromkeys(f"{radius:.1f}" for radius in spec["radii"]))
+    ends = [[round(value, 1) for value in spec["corners"][end][0]] for end in (0, -1)]
+    return (f"{spec.get('name') or 'STEEL'}: {spec['profile']} {spec['material']}, "
+            f"{len(spec['radii'])} bend(s){f' of radius {radii}' if radii else ''}, length "
+            f"{spec['length']:.1f}, {ends[0]} -> {ends[1]}")
+
+
+async def create_curved_beams(args: Dict[str, Any]) -> str:
+    """Create, check or remove curved beams."""
+    if args.get("remove_batch"):
+        count = tekla.remove_members(args["remove_batch"])
+        return f"Removed {count} curved beam(s) of batch {args['remove_batch']}."
+
+    result = curved_beams.create(tekla, _listed(args)["members"],
+                                 args.get("check_only", False))
+    if result["batch"] is None:
+        return (f"Checked {result['members']} curved beam(s): the list is right. Nothing was "
+                "created. Tekla can still refuse a bend that is too tight for its profile."
+                + _planned(result["planned"], _curve))
+    return (f"Created {result['members']} curved beam(s), {result['length'] / 1000:.3f} m "
+            f"along the lines given. Batch: {result['batch']} (pass it as remove_batch "
+            "to delete them). In reports Tekla gives the length of the inside of the curve, "
+            "which is shorter.")
 
 
 async def create_plates(args: Dict[str, Any]) -> str:
@@ -608,7 +1282,10 @@ async def create_plates(args: Dict[str, Any]) -> str:
     plates = [{**default, **plate} for plate in args.get("plates", [])]
     result = tekla.create_plates(plates, check_only=args.get("check_only", False))
     if result["batch"] is None:
-        return f"Checked {result['plates']} plate(s): all can be created."
+        return (f"Checked {result['plates']} plate(s): all can be created."
+                + _planned(result.get("planned", []), lambda s: (
+                    f"{s.get('name') or 'PLATE'}: {s.get('profile')} {s.get('material')} "
+                    f"{s.get('points')}")))
     return (f"Created {result['plates']} plate(s). Batch: {result['batch']} "
             "(pass it as remove_batch to delete them).")
 
@@ -695,9 +1372,10 @@ async def create_drawings(args: Dict[str, Any]) -> str:
     if kind == "general_arrangement":
         made = drawings.create_general_arrangement(
             tekla, args.get("name", "GA"), args.get("views"), args.get("scale"),
-            attributes, args.get("selected_only", False))
+            attributes, args.get("selected_only", False), args.get("sheet_size"))
         return (f"Created general arrangement drawing {made['label']!r} at 1:{made['scale']:g} "
-                f"with {', '.join(made['views'])} views. Save the model to keep it.")
+                f"with {', '.join(made['views'])} views, on a sheet of {made['sheet'][0]:g} x "
+                f"{made['sheet'][1]:g} mm. Save the model to keep it.")
 
     result = drawings.create_part_drawings(tekla, kind, attributes)
     what = "single part" if kind == "single_part" else "assembly"
@@ -738,6 +1416,21 @@ async def print_drawings(args: Dict[str, Any]) -> str:
         reply += "".join(f"Warning, {warning}.\n" for warning in result["warnings"])
     if result["out_of_date"]:
         reply += f"Warning, not up to date: {', '.join(result['out_of_date'])}.\n"
+    return reply
+
+
+async def add_report_to_drawing(args: Dict[str, Any]) -> str:
+    """Draw a report as a table on a drawing sheet."""
+    made = drawings.add_report(tekla, args.get("drawing"), args.get("report"),
+                               args.get("corner", "top_right"))
+    reply = (f"Put {made['template']} on {made['label']} as a table of {made['rows']} "
+             "rows and saved the drawing. It does not update itself: run this again "
+             "after the model changes.")
+    if made["replaced"]:
+        reply += " The earlier table from this report was replaced."
+    if made["overlaps"]:
+        reply += (f" Warning: it covers part of {', '.join(made['overlaps'])}. "
+                  "Try another corner, or move it in Tekla.")
     return reply
 
 
@@ -819,11 +1512,17 @@ async def export_to_xlsx(args: Dict[str, Any]) -> str:
 async def select_elements_by_filter_name(args: Dict[str, Any]) -> str:
     """Select what a saved selection filter matches."""
     filter_name = args["filter_name"]
-    count = tekla.select_by_filter_name(filter_name)
-    if not count:
+    found = tekla.select_by_filter_name(filter_name)
+    if not found["selected"]:
         return (f"Filter '{filter_name}' matches nothing. "
                 "The current selection was not changed.")
-    return f"Selected {count} objects with filter '{filter_name}'."
+    reply = (f"Selected {found['selected']} objects with filter '{filter_name}', "
+             f"{found['parts']} of them parts.")
+    if found["parts"] and found["parts"] == found["all_parts"]:
+        why = f": {found['problem']}" if found["problem"] else ""
+        reply = (f"WARNING: filter '{filter_name}' matches every part in the model{why}. "
+                 "Check with the user before changing or deleting the selection. " + reply)
+    return reply
 
 
 async def show_only_selected(args: Dict[str, Any]) -> str:
@@ -970,6 +1669,180 @@ async def export_to_step(args: Dict[str, Any]) -> str:
     return reply
 
 
+async def place_cad_file(args: Dict[str, Any]) -> str:
+    """Place a DWG or DXF in the model or in a drawing."""
+    at = tuple(float(args.get(axis, 0)) for axis in "xyz")
+    scale = float(args.get("scale", 1))
+    replace = args.get("replace", False)
+    if args["target"] == "model":
+        placed = cad_placing.place_in_model(tekla, args["path"], at, scale, replace)
+        left, bottom, right, top = placed["box"]
+        return (f"Placed {placed['file']} in the model as a reference model"
+                f"{', in place of the one before' if placed['replaced'] else ''}. It covers "
+                f"about x {left:.0f} to {right:.0f} and y {bottom:.0f} to {top:.0f} mm; check "
+                "that against the grid. Save the model to keep it.")
+    if args["target"] != "drawing":
+        raise ValueError("target must be model or drawing.")
+
+    placed = cad_placing.place_in_drawing(
+        tekla, args["path"], args.get("drawing"), args.get("view"), at, scale, replace,
+        args.get("center_on_sheet", False))
+    left, bottom, right, top = placed["box"]
+    width, height = placed["sheet"]
+    ratio = placed["view_scale"]
+    reply = (f"Placed {placed['file']} in view {placed['view']} of {placed['label']} at "
+             f"1:{ratio:g}{', in place of the one before' if placed['replaced'] else ''}. On the "
+             f"{width:g} x {height:g} mm sheet it is {right - left:.0f} x {top - bottom:.0f} mm.")
+    if left < 0 or bottom < 0 or right > width or top > height:
+        if right - left > width or top - bottom > height:
+            least = ratio * max((right - left) / width, (top - bottom) / height)
+            reply += (f" It is too large for the sheet at this scale: it needs 1:{least:.0f} "
+                      "or smaller, or a larger sheet.")
+        else:
+            reply += (" Part of it is off the sheet; run this again with center_on_sheet and "
+                      "replace set to true.")
+    return reply + " Save the model to keep it."
+
+
+async def remove_cad_file(args: Dict[str, Any]) -> str:
+    """Take a placed file out of the model or a drawing, once confirmed."""
+    file, confirm = args.get("file"), args.get("confirm") is True
+    if args["target"] == "model":
+        result = cad_placing.remove_from_model(tekla, file, confirm)
+        place, what = "the model", "reference model(s)"
+    elif args["target"] == "drawing":
+        result = cad_placing.remove_from_drawing(
+            tekla, file, args.get("drawing"), args.get("view"), confirm)
+        place, what = result["label"], "DWG or DXF file(s)"
+    else:
+        raise ValueError("target must be model or drawing.")
+
+    def listed(lines):
+        return "".join(f"\n  {line}" for line in lines)
+
+    found, others = result["found"], result["others"]
+    if not found:
+        reply = f"Nothing was taken out: {place} has no {what}"
+        if others:
+            return f"{reply} from {file}. It has:{listed(others)}"
+        return f"{reply}."
+    if not confirm:
+        return (f"Nothing was taken out. {place[0].upper()}{place[1:]} has {len(found)} {what}"
+                f"{f' from {file}' if file else ''}:{listed(found)}\n"
+                + ("Call again with confirm set to true to take out what is listed."
+                   if file else "To take one out, give its name as file."))
+    if result["removed"] < len(found):
+        return (f"Tekla took out {result['removed']} of {len(found)} {what} in {place}:"
+                f"{listed(found)}")
+    reply = (f"Took out {len(found)} {what} from {place}:{listed(found)}\n"
+             "The file itself is still on disk. Save the model to keep this change.")
+    if args["target"] == "drawing":
+        reply += (f" A copy in the {cad_placing.COPIES} folder is kept, as another drawing "
+                  "may use it.")
+    return reply
+
+
+async def export_pdf_to_cad(args: Dict[str, Any]) -> str:
+    """Convert a PDF drawing to DXF or DWG."""
+    try:
+        folder = tekla.get_model_info()["path"]
+    except Exception:
+        folder = None    # Tekla is closed: the file goes beside the PDF
+    return pdf_to_cad.convert(args, folder)
+
+
+async def create_bolts(args: Dict[str, Any]) -> str:
+    return json.dumps(detailing.create_bolts(tekla, args), indent=1)
+
+
+async def create_welds(args: Dict[str, Any]) -> str:
+    return json.dumps(detailing.create_welds(tekla, args), indent=1)
+
+
+async def detail_parts(args: Dict[str, Any]) -> str:
+    return json.dumps(detailing.detail_parts(tekla, args), indent=1)
+
+
+async def create_advanced_parts(args: Dict[str, Any]) -> str:
+    return json.dumps(detailing.create_advanced_parts(tekla, args), indent=1)
+
+
+async def manage_assemblies(args: Dict[str, Any]) -> str:
+    return json.dumps(detailing.manage_assemblies(tekla, args), indent=1)
+
+
+async def create_reinforcement(args: Dict[str, Any]) -> str:
+    return json.dumps(concrete.create_reinforcement(tekla, args), indent=1)
+
+
+async def list_reinforcement(args: Dict[str, Any]) -> str:
+    return json.dumps(concrete.list_reinforcement(tekla, args), indent=1)
+
+
+async def manage_pours(args: Dict[str, Any]) -> str:
+    return json.dumps(concrete.manage_pours(tekla, args), indent=1)
+
+
+async def run_clash_check(args: Dict[str, Any]) -> str:
+    return json.dumps(workspace.run_clash_check(tekla, args), indent=1)
+
+
+async def manage_visualization(args: Dict[str, Any]) -> str:
+    return json.dumps(workspace.manage_visualization(tekla, args), indent=1)
+
+
+async def manage_model_workspace(args: Dict[str, Any]) -> str:
+    return json.dumps(workspace.manage_model_workspace(tekla, args), indent=1)
+
+
+async def query_catalogs_and_settings(args: Dict[str, Any]) -> str:
+    return json.dumps(workspace.query_catalogs_and_settings(tekla, args), indent=1)
+
+
+async def manage_drawings(args: Dict[str, Any]) -> str:
+    return json.dumps(drawing_ops.manage_drawings(tekla, args), indent=1)
+
+
+async def annotate_drawing(args: Dict[str, Any]) -> str:
+    return json.dumps(drawing_ops.annotate_drawing(tekla, args), indent=1)
+
+
+async def sketch_in_drawing(args: Dict[str, Any]) -> str:
+    return json.dumps(drawing_ops.sketch_in_drawing(tekla, args), indent=1)
+
+
+async def export_fabrication_and_model(args: Dict[str, Any]) -> str:
+    return json.dumps(fabrication_exports.export_fabrication_and_model(tekla, args), indent=1)
+
+
+async def manage_phases(args: Dict[str, Any]) -> str:
+    return json.dumps(project_planning.manage_phases(tekla, args), indent=1)
+
+
+async def manage_tasks(args: Dict[str, Any]) -> str:
+    return json.dumps(project_planning.manage_tasks(tekla, args), indent=1)
+
+
+async def manage_reference_models(args: Dict[str, Any]) -> str:
+    return json.dumps(collaboration.manage_reference_models(tekla, args), indent=1)
+
+
+async def manage_point_clouds(args: Dict[str, Any]) -> str:
+    return json.dumps(collaboration.manage_point_clouds(tekla, args), indent=1)
+
+
+async def manage_model_sharing(args: Dict[str, Any]) -> str:
+    return json.dumps(collaboration.manage_model_sharing(tekla, args), indent=1)
+
+
+async def manage_loads(args: Dict[str, Any]) -> str:
+    return json.dumps(analysis.manage_loads(tekla, args), indent=1)
+
+
+async def manage_analysis_models(args: Dict[str, Any]) -> str:
+    return json.dumps(analysis.manage_analysis_models(tekla, args), indent=1)
+
+
 HANDLERS = {entry.name: globals()[entry.name] for entry in TOOLS}
 
 
@@ -985,6 +1858,12 @@ async def handle_tool_call(name: str, arguments: Dict[str, Any]) -> str:
 class ServerWithTools(MCPServer):
     """MCPServer that also offers the tools in this file."""
 
+    # Set when serving over HTTP, where the caller is not sitting at this PC
+    remote = False
+
+    # Run before every tool, to repair the link to Tekla if it has gone stale
+    before_call = None
+
     def __init__(self, name: str, tekla_bin: str):
         super().__init__(name)
         self.tekla_bin = tekla_bin
@@ -993,13 +1872,22 @@ class ServerWithTools(MCPServer):
         return await super().list_tools() + TOOLS
 
     async def call_tool(self, name, arguments, context=None):
+        arguments = arguments or {}
+        if self.remote:
+            check_remote_arguments(arguments)
+        if self.before_call:
+            self.before_call()
         if name not in HANDLERS:
             return await super().call_tool(name, arguments, context)
         global tekla
         try:
             # Connect on first use, so the server starts even with Tekla closed
             if tekla is None:
-                tekla = TeklaModel(self.tekla_bin)
+                try:
+                    tekla = TeklaModel(self.tekla_bin)
+                except Exception:
+                    if name not in WITHOUT_TEKLA:
+                        raise
             text = await handle_tool_call(name, arguments)
         except Exception as error:
             raise ToolError(str(error)) from error

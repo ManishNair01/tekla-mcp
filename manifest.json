@@ -1,0 +1,43 @@
+{
+  "manifest_version": "0.4",
+  "name": "tekla-mcp",
+  "display_name": "Tekla Structures",
+  "version": "0.1.10",
+  "description": "Read and edit the model open in Tekla Structures 2026 by asking in plain language.",
+  "long_description": "Needs Windows with Tekla Structures 2026 installed and a model open. Many tools change the model, so try them on a practice model first.",
+  "author": {
+    "name": "Manish Nair",
+    "url": "https://github.com/ManishNair01"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ManishNair01/tekla-mcp"
+  },
+  "server": {
+    "type": "uv",
+    "entry_point": "server.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--no-dev", "--directory", "${__dirname}", "server.py"],
+      "env": {
+        "TEKLA_BIN": "${user_config.tekla_bin}"
+      }
+    }
+  },
+  "user_config": {
+    "tekla_bin": {
+      "type": "directory",
+      "title": "Tekla Structures bin folder",
+      "description": "Change this only if Tekla Structures 2026 is installed somewhere else.",
+      "default": "C:\\Program Files\\Tekla Structures\\2026.0\\bin",
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["win32"],
+    "runtimes": {
+      "python": ">=3.11"
+    }
+  },
+  "license": "GPL-3.0"
+}

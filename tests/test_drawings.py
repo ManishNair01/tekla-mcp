@@ -11,8 +11,9 @@ import pypdfium2
 import pytest
 
 import drawings
-import printing
 import tools
+import printing
+import reports
 
 
 # Papers Tekla chooses from besides the A sizes, in millimetres
@@ -180,6 +181,28 @@ def test_the_scale_fits_the_model(tmp_path):
     assert made["scale"] == 50 and made["views"] == ["plan", "front", "side"]
     assert utils.TSD.View.return_value.Insert.call_count == 3
     utils.TSD.DrawingHandler.return_value.SetActiveDrawing.assert_called_once()
+
+
+def test_the_sheet_size_is_set_before_the_drawing_is_made(tmp_path):
+    utils = make_utils(tmp_path)
+    make_model(utils, (0, 0, 0), (1000, 1000, 1000))
+    drawing = utils.TSD.GADrawing.return_value
+    sizes = []
+    drawing.Insert.side_effect = lambda: sizes.append(drawing.Layout.SheetSize) or True
+
+    drawings.create_general_arrangement(utils, sheet_size="A0")
+
+    utils.TSD.Size.assert_called_once_with(1152.0, 804.0)
+    assert sizes == [utils.TSD.Size.return_value]
+
+
+def test_the_sheet_size_is_left_to_the_drawing_properties(tmp_path):
+    utils = make_utils(tmp_path)
+    make_model(utils, (0, 0, 0), (1000, 1000, 1000))
+    drawings.create_general_arrangement(utils)
+    utils.TSD.Size.assert_not_called()
+    with pytest.raises(ValueError, match="A0, A1"):
+        drawings.create_general_arrangement(utils, sheet_size="B1")
 
 
 def test_a_drawing_that_cannot_be_finished_is_removed(tmp_path):
@@ -433,6 +456,75 @@ def test_a_missing_session_name_is_filled_in(monkeypatch):
 
     assert printing.ensure_session_name() == "Console"
     assert os.environ["SESSIONNAME"] == "Console"
+
+
+# An unclosed cell, as Tekla's templates write it
+REPORT = """<table><tr><td colspan=2></td><td>Project:</td><td>Demo</td></tr>
+<tr><td colspan=2></td><td>SNo.</td><td>SIZE</td><td>MATERIAL</td></tr>
+<tr><td colspan=2></td><td> 1 &nbsp;</td><td>ISMB300</td><td>S355JR
+</tr></table>"""
+
+
+def test_a_report_table_is_read():
+    notes, rows = reports.parse_table(REPORT)
+
+    assert notes == ["Project: Demo"]
+    assert rows == [["SNo.", "SIZE", "MATERIAL"], ["1", "ISMB300", "S355JR"]]
+
+
+def report_utils(tmp_path, existing):
+    (tmp_path / "Summary-Material Summary.xls.rpt").write_text("template")
+    utils = make_utils(tmp_path, existing)
+
+    def create_report(template, path):
+        with open(path, "w") as handle:
+            handle.write(REPORT)
+        return True
+
+    utils.create_report.side_effect = create_report
+    handler = utils.TSD.DrawingHandler.return_value
+    handler.IsAnyDrawingOpen.side_effect = [False, True]
+    return utils, handler
+
+
+def test_a_report_is_drawn_on_the_general_arrangement(tmp_path, monkeypatch):
+    monkeypatch.setattr(reports.time, "sleep", lambda seconds: None)
+    ga = make_drawing("GADrawing", "[1]", "1 - GA")
+    sheet = ga.GetSheet.return_value
+    sheet.Width, sheet.Height = 804, 557
+    old = Mock()
+    old.GetUserProperty.return_value = (True, "Summary-Material Summary.xls")
+    other = Mock()
+    other.GetUserProperty.return_value = (False, "")
+    sheet.GetObjects.return_value = [old, other]
+    sheet.GetViews.return_value = []
+    utils, handler = report_utils(tmp_path, [ga])
+
+    made = drawings.add_report(utils)
+
+    assert made["label"] == "1 - GA" and made["rows"] == 2 and made["replaced"] == 1
+    old.Delete.assert_called_once()
+    other.Delete.assert_not_called()
+    written = [call.args[2] for call in utils.TSD.Text.call_args_list]
+    assert written == ["MATERIAL SUMMARY", "Project: Demo", "SNo.", "SIZE", "MATERIAL",
+                       "1", "ISMB300", "S355JR"]
+    handler.CloseActiveDrawing.assert_called_once_with(True)
+    assert list((tmp_path / "Reports").iterdir()) == []
+
+
+def test_a_table_that_cannot_be_drawn_is_not_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr(reports.time, "sleep", lambda seconds: None)
+    ga = make_drawing("GADrawing", "[1]", "1 - GA")
+    ga.GetSheet.return_value.Width = 804
+    ga.GetSheet.return_value.Height = 557
+    ga.GetSheet.return_value.GetObjects.return_value = []
+    utils, handler = report_utils(tmp_path, [ga])
+    utils.TSD.Text.return_value.Insert.return_value = False
+
+    with pytest.raises(ValueError, match="did not draw"):
+        drawings.add_report(utils)
+    handler.CloseActiveDrawing.assert_called_once_with(False)
+    ga.CommitChanges.assert_not_called()
 
 
 def test_the_list_shows_type_and_status(tmp_path, monkeypatch):
