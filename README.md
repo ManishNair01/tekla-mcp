@@ -80,16 +80,18 @@ Needs Windows, Tekla Structures 2026, [uv](https://docs.astral.sh/uv/) and Pytho
 
 ```
 uv sync
-claude mcp add tekla-mcp --scope user -- uv run --directory <full path to this folder> server.py
+claude mcp add tekla-mcp --scope user '--' uv run --directory <full path to this folder> server.py
 ```
 
 If Tekla is installed elsewhere, change `TEKLA_BIN` in `server.py`.
 
 ## Apps on the same PC
 
+**Let your AI agent do it.** Give it [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md) and the extension file, and ask it to follow the steps.
+
 These start `server.py` themselves, so they need no key, tunnel or web server. Claude Code is covered under [Setup](#setup).
 
-**Claude Desktop, as an extension.** No config file to edit. [Download `tekla-mcp.mcpb`](https://github.com/ManishNair01/tekla-mcp/releases/download/v0.1.1/tekla-mcp.mcpb) (an early release, see [its notes](https://github.com/ManishNair01/tekla-mcp/releases/tag/v0.1.1)), then double-click it, or in Claude Desktop open **Settings** → **Extensions** → **Advanced settings** → **Install Extension…** and pick the file. Newer versions reach Extensions through **Settings** → **Desktop app** → **Manage**. The only setting is the Tekla `bin` folder, which is filled in for a standard install. Claude Desktop sets up Python and the packages itself.
+**Claude Desktop, as an extension.** No config file to edit. [Download `tekla-mcp-0.1.10.mcpb`](https://github.com/ManishNair01/tekla-mcp/releases/download/v0.1.10/tekla-mcp-0.1.10.mcpb) (an early release, see [its notes](https://github.com/ManishNair01/tekla-mcp/releases/tag/v0.1.10)), then double-click it, or in Claude Desktop open **Settings** → **Extensions** → **Advanced settings** → **Install Extension…** and pick the file. Newer versions reach Extensions through **Settings** → **Desktop app** → **Manage**. The only setting is the Tekla `bin` folder, which is filled in for a standard install. Claude Desktop sets up Python and the packages itself.
 
 To build the file from this folder (needs [Node.js](https://nodejs.org/)):
 
@@ -114,10 +116,10 @@ args = ["run", "--directory", 'C:\path\to\tekla-mcp', "server.py"]
 **Google Antigravity** (app, IDE or CLI):
 
 ```
-agy mcp add tekla -- uv run --directory C:\path\to\tekla-mcp server.py
+agy mcp add tekla '--' uv run --directory C:\path\to\tekla-mcp server.py
 ```
 
-Only the Claude Code setup has been tried inside its app. The extension has been built and run outside Claude Desktop, but not installed in it. The others follow each vendor's documentation.
+Only the Claude Code setup has been tried inside its app. Extension 0.1.9 has been installed in Claude Desktop; 0.1.10 has been run unpacked. The others follow each vendor's documentation.
 
 ## Remote use
 
